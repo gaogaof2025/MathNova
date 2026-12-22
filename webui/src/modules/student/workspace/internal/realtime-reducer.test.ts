@@ -1,0 +1,310 @@
+import type { ChatMessage, LearningPreferences, ServerEvent } from "@/shared/types";
+
+import { createRealtimeEventHandler } from "./realtime-reducer";
+
+describe("realtime acknowledgement reconciliation", () => {
+  it("reconciles an acknowledgement that arrives after the user switches sessions", () => {
+    let messages: ChatMessage[] = [];
+    const pendingRequests = { current: new Map([["request-1", "request-1:user"]]) };
+    const inFlightTurnIds = { current: new Set(["request-1"]) };
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-2" },
+      pendingRequests,
+      inFlightTurnIds,
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn((update: (value: LearningPreferences) => LearningPreferences) => update({
+        version: 2,
+        context: { topic_id: null, topic_name: "", level: "beginner", mode: "explain" },
+        sessions: {},
+        categories: [],
+      })),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const ack: ServerEvent = {
+      v: "1",
+      type: "command.ack",
+      request_id: "request-1",
+      session_id: "session-1",
+      turn_id: "turn-1",
+      timestamp: new Date().toISOString(),
+      payload: { command: "chat.send" },
+    };
+
+    handler(ack);
+
+    expect(pendingRequests.current.has("request-1")).toBe(false);
+    expect(inFlightTurnIds.current.has("request-1")).toBe(false);
+    expect(inFlightTurnIds.current.has("turn-1")).toBe(true);
+  });
+
+  it("keeps a cancelling turn closed against late deltas and completion events", () => {
+    let messages: ChatMessage[] = [{
+      id: "turn-1:assistant",
+      turnId: "turn-1",
+      role: "assistant",
+      content: "partial",
+      status: "cancelling",
+      createdAt: "2026-09-09T00:00:00Z",
+    }];
+    const pendingRequests = { current: new Map<string, string>() };
+    const inFlightTurnIds = { current: new Set(["turn-1"]) };
+    const cancelledTurnIds = { current: new Set(["turn-1"]) };
+    const updateSessionMeta = vi.fn();
+    const loadSessions = vi.fn(async () => []);
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests,
+      inFlightTurnIds,
+      cancelledTurnIds,
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn(),
+      updateSessionMeta,
+      loadSessions,
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const event = (type: string, payload: Record<string, unknown> = {}): ServerEvent => ({
+      v: "1",
+      type,
+      session_id: "session-1",
+      turn_id: "turn-1",
+      timestamp: "2026-09-09T00:00:01Z",
+      payload,
+    });
+
+    handler(event("chat.delta", { delta: "late" }));
+    expect(messages[0].content).toBe("partial");
+    handler(event("chat.cancelled"));
+    handler(event("chat.completed", { content: "late final" }));
+
+    expect(messages[0].status).toBe("cancelled");
+    expect(messages[0].content).toBe("partial");
+    expect(inFlightTurnIds.current.has("turn-1")).toBe(false);
+    expect(updateSessionMeta).not.toHaveBeenCalled();
+    expect(loadSessions).not.toHaveBeenCalled();
+  });
+
+  it("keeps streamed content when completion payload is an unrelated fallback", () => {
+    let messages: ChatMessage[] = [];
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() },
+      inFlightTurnIds: { current: new Set(["turn-1"]) },
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const event = (type: string, payload: Record<string, unknown> = {}): ServerEvent => ({
+      v: "1",
+      type,
+      session_id: "session-1",
+      turn_id: "turn-1",
+      timestamp: "2026-09-09T00:00:01Z",
+      payload,
+    });
+
+    handler(event("chat.delta", { delta: "已经生成的答案" }));
+    handler(event("chat.message.completed", { content: "模型请求失败，请重试" }));
+
+    expect(messages[0].content).toBe("已经生成的答案");
+    expect(messages[0].status).toBe("completed");
+  });
+
+  it("replaces a guided stream with the checked final teaching step", () => {
+    let messages: ChatMessage[] = [];
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null }, activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() }, inFlightTurnIds: { current: new Set(["turn-1"]) },
+      setMessages: (update) => { messages = typeof update === "function" ? update(messages) : update; },
+      setActiveSessionId: vi.fn(), setRequestError: vi.fn(), persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(), loadSessions: vi.fn(async () => []), loadTurns: vi.fn(async () => undefined),
+    });
+    const event = { v: "1", session_id: "session-1", turn_id: "turn-1", timestamp: "2026-12-18T00:00:00Z" } as const;
+    handler({ ...event, type: "chat.delta", payload: { delta: "完整解法草稿" } });
+    expect(messages[0].content).toBe("完整解法草稿");
+    handler({ ...event, type: "chat.message.completed", payload: { content: "先想想最小公倍数是多少？", replace_streamed_content: true } });
+    expect(messages[0].content).toBe("先想想最小公倍数是多少？");
+  });
+
+  it("replaces streamed textbook markers with the verified final link", () => {
+    let messages: ChatMessage[] = [];
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() },
+      inFlightTurnIds: { current: new Set(["turn-1"]) },
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const event = { v: "1", session_id: "session-1", turn_id: "turn-1", timestamp: "2026-09-09T00:00:01Z" } as const;
+    const final = "先通分。[数学 · 第 11 页](/api/v1/learning/documents/00000000-0000-0000-0000-000000000001/content?workspace_id=default#page=11)";
+    handler({ ...event, type: "chat.delta", payload: { delta: "先通分。[[教材:abc]]" } });
+    handler({ ...event, type: "chat.message.completed", payload: { content: final } });
+    expect(messages[0].content).toBe(final);
+  });
+
+  it("accepts a completion payload that extends streamed content", () => {
+    let messages: ChatMessage[] = [];
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() },
+      inFlightTurnIds: { current: new Set(["turn-1"]) },
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const event = (type: string, payload: Record<string, unknown> = {}): ServerEvent => ({
+      v: "1",
+      type,
+      session_id: "session-1",
+      turn_id: "turn-1",
+      timestamp: "2026-09-09T00:00:01Z",
+      payload,
+    });
+
+    handler(event("chat.delta", { delta: "答案前半段" }));
+    handler(event("chat.completed", { content: "答案前半段及完整结论" }));
+
+    expect(messages[0].content).toBe("答案前半段及完整结论");
+    expect(messages[0].status).toBe("completed");
+  });
+
+  it("preserves command error codes so the UI does not mislabel turn conflicts as teaching configuration errors", () => {
+    const setRequestError = vi.fn();
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map([["request-1", "request-1:user"]]) },
+      inFlightTurnIds: { current: new Set(["request-1"]) },
+      setMessages: vi.fn(),
+      setActiveSessionId: vi.fn(),
+      setRequestError,
+      persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+
+    handler({
+      v: "1",
+      type: "command.error",
+      request_id: "request-1",
+      timestamp: new Date().toISOString(),
+      payload: { code: "turn_conflict", message: "3cee3f82-03fd-4c58-b523-370d21c175c4" },
+    });
+
+    expect(setRequestError).toHaveBeenCalledWith({
+      code: "turn_conflict",
+      message: "3cee3f82-03fd-4c58-b523-370d21c175c4",
+    });
+  });
+
+  it.each([false, undefined])("applies the final report flag to both visible messages (%s)", (eligibility) => {
+    const updateSessionMeta = vi.fn();
+    let messages: ChatMessage[] = [{
+      id: "turn-1:user",
+      turnId: "turn-1",
+      role: "user",
+      content: "学生正文",
+      createdAt: "2026-12-15T00:00:00Z",
+      learningReportEligible: null,
+    }];
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() },
+      inFlightTurnIds: { current: new Set(["turn-1"]) },
+      setMessages: (update) => {
+        messages = typeof update === "function" ? update(messages) : update;
+      },
+      setActiveSessionId: vi.fn(),
+      setRequestError: vi.fn(),
+      persistPreferences: vi.fn(),
+      updateSessionMeta,
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const completeEvent = {
+      v: "1" as const,
+      session_id: "session-1",
+      turn_id: "turn-1",
+      timestamp: "2026-12-15T00:00:01Z",
+      payload: { content: "可见的完整回复", learning_report_eligible: eligibility },
+    };
+
+    handler({ ...completeEvent, type: "chat.message.completed" });
+    handler({ ...completeEvent, type: "chat.completed" });
+
+    expect(messages.map((message) => [message.content, message.learningReportEligible])).toEqual([
+      ["学生正文", eligibility ?? true],
+      ["可见的完整回复", eligibility ?? true],
+    ]);
+    expect(updateSessionMeta).toHaveBeenCalledTimes(eligibility === false ? 0 : 1);
+  });
+
+  it("scopes a safety notice to its current session and preserves the running turn", () => {
+    const setRequestError = vi.fn();
+    const setMessages = vi.fn();
+    const inFlightTurnIds = { current: new Set(["turn-1"]) };
+    const handler = createRealtimeEventHandler({
+      socketRef: { current: null },
+      activeSessionRef: { current: "session-1" },
+      pendingRequests: { current: new Map() },
+      inFlightTurnIds,
+      setMessages,
+      setActiveSessionId: vi.fn(),
+      setRequestError,
+      persistPreferences: vi.fn(),
+      updateSessionMeta: vi.fn(),
+      loadSessions: vi.fn(async () => []),
+      loadTurns: vi.fn(async () => undefined),
+    });
+    const notice: ServerEvent = {
+      v: "1",
+      type: "command.error",
+      request_id: "injection-1",
+      session_id: "session-2",
+      timestamp: "2026-12-15T00:00:01Z",
+      payload: { code: "emotion_safety_notice", message: "请现在找一位你信任的大人。" },
+    };
+
+    handler(notice);
+    expect(setRequestError).not.toHaveBeenCalled();
+    handler({ ...notice, session_id: "session-1" });
+    expect(setRequestError).toHaveBeenCalledWith(notice.payload);
+    expect(setMessages).not.toHaveBeenCalled();
+    expect(inFlightTurnIds.current.has("turn-1")).toBe(true);
+  });
+});

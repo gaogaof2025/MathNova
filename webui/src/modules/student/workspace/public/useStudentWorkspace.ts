@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { api } from "@/platform/http/api";
+import { useOptionalAuth } from "@/platform/auth/AuthContext";
+import { StudentSocket } from "@/platform/realtime/client";
+import { clearImportedFiles } from "../../components/importedFiles";
+import type { AuthSession, ChatMessage, RealtimeRequestError, RuntimeModelProfile } from "@/shared/types";
+
+import { useWorkspaceBootstrap } from "../internal/bootstrap";
+import { usePreferencesController } from "../internal/preferences-controller";
+import { createRealtimeEventHandler } from "../internal/realtime-reducer";
+import { useSessionController } from "../internal/session-controller";
+import { useSettingsController } from "../internal/settings-controller";
+import { useTurnSender } from "../internal/send-turn";
+import { useTurnHistory } from "../internal/turn-history";
+
+export function useStudentWorkspace() {
+  const globalAuth = useOptionalAuth();
+  const {
+    preferences,
+    preferencesRef,
+    persistPreferences,
+    updateSessionMeta,
+    setLearningContext,
+    addCategory,
+    renameCategory,
+    deleteCategory,
+  } = usePreferencesController();
+  const { settings, settingsError, initializeSettings, patchSettings } = useSettingsController();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [requestError, setRequestError] = useState<RealtimeRequestError | null>(null);
+  const handleActiveSessionChange = useCallback((sessionId: string | null) => {
+    setMessages([]);
+    setLoadingMessages(Boolean(sessionId));
+    setRequestError((current) => current?.code === "emotion_safety_notice" ? null : current);
+  }, []);
+  const handleRequestError = useCallback((message: string) => {
+    setRequestError({ code: "session_error", message });
+  }, []);
+  const {
+    sessions,
+    setSessions,
+    workspaceId,
+    setWorkspaceId,
+    activeSessionId,
+    composerRevision,
+    setActiveSessionId,
+    selectSession,
+    activeSessionRef,
+    freshSessionIdsRef,
+    loadSessions,
+    invalidateSessionLoads,
+    createBackendSession,
+    startNewChat,
+    deleteSession,
+    renameSessionTitle,
+  } = useSessionController({
+    preferences,
+    persistPreferences,
+    updateSessionMeta,
+    onRequestError: handleRequestError,
+    onActiveSessionChange: handleActiveSessionChange,
+  });
+  const [modelProfiles, setModelProfiles] = useState<Record<string, RuntimeModelProfile>>({});
+  const [emotionalSupportEnabled, setEmotionalSupportEnabled] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [bootStatus, setBootStatus] = useState<"loading" | "ready" | "unauthenticated" | "error">("loading");
+  const [authRevision, setAuthRevision] = useState(0);
+  const [error, setError] = useState("");
+  const [socketStatus, setSocketStatus] = useState<"connecting" | "connected" | "reconnecting" | "offline">("connecting");
+  const socketRef = useRef<StudentSocket | null>(null);
+  const pendingRequests = useRef(new Map<string, string>());
+  const inFlightTurnIds = useRef(new Set<string>());
+  const cancelledTurnIds = useRef(new Set<string>());
+  const loadGenerationRef = useRef(0);
+
+  const loadTurns = useTurnHistory({
+    activeSessionRef,
+    socketRef,
+    preferencesRef,
+    inFlightTurnIds,
+    loadGenerationRef,
+    setMessages,
+    setLoadingMessages,
+    updateSessionMeta,
+  });
+  const authenticatedUserId = globalAuth !== null
+    ? globalAuth.user?.user_id ?? null
+    : authSession?.user_id ?? null;
+  const previousAuthenticatedUserIdRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const previousUserId = previousAuthenticatedUserIdRef.current;
+    if (previousUserId !== null && previousUserId !== authenticatedUserId) {
+      invalidateSessionLoads();
+      loadGenerationRef.current += 1;
+      pendingRequests.current.clear();
+      inFlightTurnIds.current.clear();
+      cancelledTurnIds.current.clear();
+      freshSessionIdsRef.current.clear();
+      socketRef.current?.close();
+      socketRef.current = null;
+      startNewChat();
+      setSessions([]);
+      setAuthSession(null);
+      setRequestError(null);
+      setError("");
+      setBootStatus("loading");
+    }
+    previousAuthenticatedUserIdRef.current = authenticatedUserId;
+  }, [authenticatedUserId, cancelledTurnIds, freshSessionIdsRef, handleRequestError, inFlightTurnIds, invalidateSessionLoads, pendingRequests, setSessions, startNewChat]);
+  const handleEvent = useMemo(
+    // The factory stores refs for the socket callback; it does not read them during render.
+    // eslint-disable-next-line react-hooks/refs
+    () => createRealtimeEventHandler({
+      socketRef,
+      activeSessionRef,
+      pendingRequests,
+      inFlightTurnIds,
+      cancelledTurnIds,
+      setMessages,
+      setActiveSessionId,
+      setRequestError,
+      persistPreferences,
+      updateSessionMeta,
+      loadSessions,
+      loadTurns,
+    }),
+    [activeSessionRef, cancelledTurnIds, inFlightTurnIds, loadSessions, loadTurns, persistPreferences, setActiveSessionId, socketRef, updateSessionMeta],
+  );
+
+  useWorkspaceBootstrap({
+    authRevision,
+    authProviderPresent: globalAuth !== null,
+    initialSession: globalAuth?.user ?? undefined,
+    loadSessions,
+    initializeSettings,
+    setModelProfiles,
+    setEmotionalSupportEnabled,
+    setWorkspaceId,
+    setAuthSession,
+    setBootStatus,
+    setError,
+  });
+
+  useEffect(() => {
+    if (bootStatus !== "ready") return;
+
+    const socket = new StudentSocket(handleEvent, setSocketStatus);
+    socketRef.current = socket;
+    socket.setSession(activeSessionRef.current);
+    socket.connect();
+
+    return () => {
+      socket.close();
+      socketRef.current = null;
+    };
+  }, [activeSessionRef, bootStatus, handleEvent]);
+
+  useEffect(() => {
+    loadGenerationRef.current += 1;
+    cancelledTurnIds.current.clear();
+    const freshSession = activeSessionId ? freshSessionIdsRef.current.has(activeSessionId) : false;
+    if (!freshSession) setMessages([]);
+    setLoadingMessages(Boolean(activeSessionId && !freshSession));
+    socketRef.current?.setSession(activeSessionId);
+    queueMicrotask(() => {
+      if (activeSessionId && freshSessionIdsRef.current.delete(activeSessionId)) {
+        setLoadingMessages(false);
+      } else if (activeSessionId) void loadTurns(activeSessionId).catch((reason) => setError(String(reason)));
+      else {
+        setLoadingMessages(false);
+      }
+    });
+  }, [activeSessionId, freshSessionIdsRef, loadTurns]);
+
+  const { send, sendWhileRunning, cancel } = useTurnSender({
+    activeSessionRef,
+    socketRef,
+    pendingRequests,
+    inFlightTurnIds,
+    cancelledTurnIds,
+    preferencesRef,
+    settings,
+    messages,
+    createBackendSession,
+    updateSessionMeta,
+    setMessages,
+    setRequestError,
+  });
+  const activeMeta = activeSessionId ? preferences.sessions[activeSessionId] ?? {} : {};
+  const isCancelling = messages.some((message) => message.role === "assistant" && message.status === "cancelling");
+  const isRunning = messages.some((message) => message.role === "assistant" && ["accepted", "running", "cancelling"].includes(message.status ?? ""));
+
+const authenticate = useCallback(async (username: string, password: string) => {
+  const result = globalAuth
+    ? await globalAuth.login(username, password)
+    : await api.login(username, password);
+
+  setError("");
+  setRequestError(null);
+  return result;
+}, [globalAuth]);
+  const retryAuthentication = useCallback(() => {
+    setError("");
+    setRequestError(null);
+    setBootStatus("loading");
+    setAuthRevision((current) => current + 1);
+  }, []);
+
+  const logout = useCallback(async () => {
+    const cleanup = clearImportedFiles(authSession?.user_id ?? null, workspaceId).catch((err: unknown) => {
+      console.error("Unable to clear imported documents on logout:", err);
+    });
+    try {
+      if (globalAuth) await globalAuth.logout();
+      else await api.logout();
+    } catch (err) {
+      console.error("Logout failed:", err);
+    } finally {
+      await cleanup;
+      socketRef.current?.close();
+      setAuthSession(null);
+      setSessions([]);
+      setActiveSessionId(null);
+      setMessages([]);
+      setModelProfiles({});
+      setBootStatus("unauthenticated");
+      // Redirect to login page
+      window.location.href = "/";
+    }
+  }, [authSession, globalAuth, setActiveSessionId, setSessions, workspaceId]);
+
+  return {
+    sessions,
+    workspaceId,
+    activeSessionId,
+    composerRevision,
+    setActiveSessionId,
+    selectSession,
+    messages,
+    preferences,
+    activeMeta,
+    settings,
+    modelProfiles,
+    settingsError,
+    bootStatus,
+    error,
+    requestError,
+    clearRequestError: () => setRequestError(null),
+    socketStatus,
+    loadingMessages,
+    isRunning,
+    isCancelling,
+    startNewChat,
+    ensureSession: createBackendSession,
+    send,
+    sendWhileRunning: emotionalSupportEnabled ? sendWhileRunning : undefined,
+    cancel,
+    deleteSession,
+    renameSessionTitle,
+    updateSessionMeta,
+    setLearningContext,
+    addCategory,
+    renameCategory,
+    deleteCategory,
+    patchSettings,
+    refresh: loadSessions,
+    authenticate,
+    retryAuthentication,
+    authSession,
+    logout,
+  };
+}

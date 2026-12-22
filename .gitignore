@@ -1,0 +1,85 @@
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.pytest-tmp/
+# ── 虚拟环境 ──
+.venv/
+venv/
+.python-version
+
+# ── 环境变量 & 密钥 ──
+.env
+.env.*
+.env-example
+!.env-example.zh
+!.env.example
+
+# 私钥、证书与本地数据库的兜底保护
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.db
+
+# ── 数据 & 持久化（可重建） ──
+.data/
+Data/
+/docs/
+/tests/
+/evaluation/
+
+# ── 日志 ──
+logs/
+
+# ── IDE ──
+.claude/
+.idea/
+.vscode/
+.jbeval/*
+!.jbeval/datasets/
+!.jbeval/datasets/**
+!.jbeval/suites/
+!.jbeval/suites/**
+*.swp
+*.swo
+
+# ── OS ──
+.DS_Store
+Thumbs.db
+
+# 鏈湴 uv / 宸ュ叿缂撳瓨
+.uv-cache/
+nano.md
+
+# ── 测试与评测生成物 ──
+.coverage
+coverage/
+htmlcov/
+evaluation/result/
+
+# ── 本地截图和敏感文档 ──
+screenshot_*.png
+docs/tencent-sms-setup.md
+nginx/README.md
+deploy/env/production.env.example
+deploy/env/test.env.example
+
+
+# 本地临时文件
+.scratch/
+.test-artifacts/
+
+# 工具缓存
+.ruff_cache/
+
+# 前端依赖
+node_modules/
+
+# 其他敏感文件
+*.pfx
+*.log

@@ -1,0 +1,574 @@
+defaults:
+  coordinator: coordinator-pro
+  worker: worker-flash
+  model_profile: deepseek
+
+# MySQL is provisioned through Alembic before application startup. The DSN
+# remains in NLP_AGENT_DATABASE_URL and must never be committed to this file.
+database:
+  driver: mysql
+  dsn_env: NLP_AGENT_DATABASE_URL
+  pool_size: 10
+  max_overflow: 20
+  pool_recycle_s: 1800
+  connect_timeout_s: 5
+  statement_timeout_s: 30
+
+# The local Backend Gateway is the only process allowed to own Agent runtime
+# state. FastAPI/HTTP adapters should connect to it instead of constructing a
+# second LangGraph or Worker runtime.
+gateway:
+  # SQLite is available only to the one-shot migration CLI; no runtime fallback.
+  persistence: mysql
+  single_process: true
+  stream_queue_size: 500
+  shutdown_grace_s: 30
+  event_retention_days: 7
+  max_events_per_session: 50000
+  retention_cleanup_interval_s: 3600
+  knowledge_point_prompt_budget: 12000
+  # Phase 2 fail-closed admission/settlement switch. Enable only after the
+  # quota migrations and developer policies have been provisioned.
+  quota_enforcement: false
+  # Optional deterministic rollout targets. User/workspace IDs opt in even
+  # when the global switch is false; a non-zero percentage enables a stable
+  # percentage cohort without enabling every user.
+  quota_enforcement_percentage: 0
+  quota_enforcement_users: []
+  quota_enforcement_workspaces: []
+  quota_reap_interval_s: 30
+  transport: in_process
+  redis_url: redis://127.0.0.1:6379/0
+  redis_turn_stream: nlp-agent:turns
+  redis_turn_group: nlp-agent-workers
+  redis_event_channel: nlp-agent:events
+  redis_control_channel: nlp-agent:control
+  redis_reclaim_idle_ms: 60000
+  # Keep XREADGROUP comfortably below redis-py 8's 5-second socket timeout.
+  redis_poll_block_ms: 2000
+  redis_cancel_key_prefix: "nlp-agent:cancel:"
+  redis_cancel_ttl_s: 604800
+  redis_dead_letter_stream: nlp-agent:turns:dead
+  # MySQL is the authoritative claim lease; Redis pending-entry reclaim is not
+  # an execution ownership mechanism.
+  mysql_turn_lease_s: 60
+  # Future MSSQL adapter: package.module:function returning TurnExecutionState.
+  state_factory: ""
+
+# FastAPI is a same-origin network adapter. It owns HTTP/WebSocket concerns,
+# while BackendGateway remains the only owner of Agent runtime state.
+web:
+  host: 127.0.0.1
+  port: 8765
+  cookie_name: nlp_session
+  allowed_hosts: [127.0.0.1, localhost, testserver]
+  allowed_origins: [http://127.0.0.1:8765, http://localhost:8765, http://127.0.0.1:5173]
+  max_ws_message_bytes: 1048576
+  ws_send_queue_size: 256
+  ws_send_timeout_s: 10
+  ws_ping_interval_s: 20
+  ws_ping_timeout_s: 20
+  ws_max_connections: 200
+  ws_max_connections_per_user: 10
+  static_dir: webui/dist
+
+providers:
+  deepseek:
+    # DeepSeek models hosted on Alibaba Cloud Model Studio.
+    adapter: qwen
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    api_key_env: DEEPSEEK_API_KEY
+    default_headers: {}
+
+  qwen:
+    adapter: qwen
+    # Use the public mainland endpoint so deployments can use their own
+    # compatible DashScope API key instead of a collaborator's workspace key.
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    api_key_env: QWEN_API_KEY
+    default_headers: {}
+
+  kimi:
+    adapter: kimi
+    base_url: https://api.moonshot.cn/v1
+    api_key_env: KIMI_API_KEY
+    default_headers: {}
+
+  glm:
+    adapter: glm
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    api_key_env: GLM_API_KEY
+    default_headers: {}
+
+models:
+  deepseek-v4-flash:
+    provider: deepseek
+    model_id: deepseek-v4.1-flash
+    pricing_key: deepseek/deepseek-v4-flash
+    context_window_tokens: 1000000
+    max_output_tokens: 384000
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
+
+  deepseek-v4-pro:
+    provider: deepseek
+    model_id: deepseek-v4-pro-0813
+    pricing_key: deepseek/deepseek-v4-pro
+    context_window_tokens: 1000000
+    max_output_tokens: 384000
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
+
+  qwen3.8-max:
+    provider: qwen
+    model_id: qwen3.8-max
+    pricing_key: qwen/qwen3.8-max
+    context_window_tokens: 32000
+    max_output_tokens: 8192
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: false, json_mode: true}
+
+  qwen3.7-plus:
+    provider: qwen
+    model_id: qwen3.7-plus
+    pricing_key: qwen/qwen3.7-plus
+    context_window_tokens: 128000
+    max_output_tokens: 8192
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: false, json_mode: true}
+
+  qwen3-vl-plus:
+    provider: qwen
+    model_id: qwen3-vl-plus
+    pricing_key: qwen/qwen3-vl-plus
+    context_window_tokens: 262144
+    max_output_tokens: 32768
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true, vision: true, structured_output: true}
+
+  kimi-k2.6:
+    provider: kimi
+    model_id: kimi-k2.6
+    pricing_key: kimi/kimi-k2.6
+    context_window_tokens: 262144
+    max_output_tokens: 32768
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
+
+  glm-5.3:
+    provider: glm
+    model_id: glm-5.3
+    pricing_key: glm/glm-5.3
+    context_window_tokens: 1048576
+    max_output_tokens: 131072
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
+
+  glm-5.2:
+    provider: glm
+    model_id: glm-5.2
+    pricing_key: glm/glm-5.2
+    context_window_tokens: 1048576
+    max_output_tokens: 131072
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
+
+model_presets:
+  coordinator-pro:
+    model: deepseek-v4-pro
+    thinking: {enabled: true, effort: max}
+    generation: {max_output_tokens: 32000}
+    timeouts: {connect_s: 10, first_token_s: 180, stream_idle_s: 90, total_s: 600}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  coordinator-fast:
+    model: deepseek-v4-flash
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 24000}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 2, base_delay_s: 1, max_delay_s: 8, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-flash:
+    model: deepseek-v4-flash
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 24000}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-pro:
+    model: deepseek-v4-pro
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 32000}
+    timeouts: {connect_s: 10, first_token_s: 180, stream_idle_s: 90, total_s: 600}
+    retry: {max_attempts: 2, base_delay_s: 1, max_delay_s: 8, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  utility-flash:
+    model: deepseek-v4-flash
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 12000, temperature: 0.1}
+    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  conversation-summary:
+    model: deepseek-v4-flash
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 512, temperature: 0.3}
+    timeouts: {connect_s: 5, first_token_s: 10, stream_idle_s: 10, total_s: 15}
+    retry: {max_attempts: 1, base_delay_s: 0, max_delay_s: 0, jitter: none}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  coordinator-kimi:
+    model: kimi-k2.6
+    thinking: {enabled: true, effort: max}
+    generation: {max_output_tokens: 32000}
+    timeouts: {connect_s: 10, first_token_s: 180, stream_idle_s: 90, total_s: 600}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-kimi:
+    model: kimi-k2.6
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 24000}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  utility-kimi:
+    model: kimi-k2.6
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 12000}
+    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  coordinator-glm:
+    model: glm-5.3
+    thinking: {enabled: true, effort: max}
+    generation: {max_output_tokens: 32000}
+    timeouts: {connect_s: 10, first_token_s: 180, stream_idle_s: 90, total_s: 600}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-glm:
+    model: glm-5.3
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 24000}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  utility-glm:
+    model: glm-5.2
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 12000, temperature: 0.1}
+    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  coordinator-qwen-max:
+    model: qwen3.8-max
+    thinking: {enabled: true, effort: max}
+    generation: {max_output_tokens: 8000}
+    timeouts: {connect_s: 10, first_token_s: 180, stream_idle_s: 90, total_s: 600}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-qwen-plus:
+    model: qwen3.7-plus
+    thinking: {enabled: true, effort: high}
+    generation: {max_output_tokens: 8000}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  worker-qwen-web:
+    model: qwen3.7-plus
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 8000}
+    native_search: {enabled: true, forced: true, strategy: turbo}
+    timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
+    retry: {max_attempts: 1, base_delay_s: 0, max_delay_s: 0, jitter: none}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  utility-qwen-plus:
+    model: qwen3.7-plus
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 8000, temperature: 0.1}
+    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
+    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+  vision-qwen-plus:
+    # Project-wide image service. Chat profiles never replace this preset.
+    model: qwen3-vl-plus
+    thinking: {enabled: false, effort: none}
+    generation: {max_output_tokens: 8192, temperature: 0.1}
+    timeouts: {connect_s: 10, first_token_s: 60, stream_idle_s: 45, total_s: 80}
+    # image_analyze owns the outer 90s deadline. Keep one paid model attempt so
+    # retries cannot multiply the complete image pipeline.
+    retry: {max_attempts: 1, base_delay_s: 0, max_delay_s: 0, jitter: none}
+    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
+
+model_routes:
+  coordinator:
+    primary: coordinator-pro
+    fallbacks: [coordinator-fast]
+  worker:
+    primary: worker-flash
+    fallbacks: [worker-pro]
+  utility:
+    primary: utility-flash
+    fallbacks: []
+  vision-worker:
+    # Keep this Qwen-only and fallback-free. Kimi/GLM/DeepSeek remain text
+    # chat choices even if a provider later adds native multimodal input.
+    primary: vision-qwen-plus
+    fallbacks: []
+model_profiles:
+  deepseek:
+    label: DeepSeek
+    provider: deepseek
+    coordinator: coordinator-pro
+    worker: worker-flash
+    utility: utility-flash
+  qwen:
+    label: Qwen
+    provider: qwen
+    coordinator: coordinator-qwen-max
+    worker: worker-qwen-plus
+    utility: utility-qwen-plus
+  kimi:
+    label: Kimi
+    provider: kimi
+    coordinator: coordinator-kimi
+    worker: worker-kimi
+    utility: utility-kimi
+  glm:
+    label: GLM
+    provider: glm
+    coordinator: coordinator-glm
+    worker: worker-glm
+    utility: utility-glm
+
+# Local memory stays under one root (.data/memory) and is internally scoped by
+# workspace/user/session. Durable Markdown is injected directly; no vector RAG.
+memory:
+  enabled: true
+  max_injection_tokens: 6000
+  max_topics: 12
+  recent_archive_tokens: 2000
+  curate_after_archives: 8
+
+# Prompt templates are Markdown assets under core/prompt_runtime/templates.
+# Pin a version here when a versioned template (for example coordinator.v2.md)
+# is introduced; undeclared or missing template variables fail before an LLM call.
+prompts:
+  versions:
+    coordinator: "1.5"
+    worker: "1.3"
+    learning.policy: "1.2"
+
+# One logical Agent turn is bounded independently from provider-level retries
+# and timeouts. Coordinator and Worker consume the same runtime contract.
+agent_runtime:
+  coordinator:
+    max_iterations: 12
+    # Keep the turn ceiling aligned with the long-thinking model preset.
+    # First-token and stream-idle limits are enforced separately by the model
+    # runtime and the Gateway activity timeout.
+    max_duration_s: 600
+    max_tokens: 128000
+    max_tool_calls: 32
+    max_injections: 15
+    injection_batch_size: 3
+    max_tool_result_chars: 50000
+    finalize_on_exhaustion: true
+  worker:
+    max_injections: 15
+    injection_batch_size: 3
+    max_tool_result_chars: 50000
+    finalize_on_exhaustion: true
+
+# 工具注册、权限与扩展均在此处集中配置。未声明的工具不会被隐式授权。
+tools:
+  policies:
+    coordinator:
+      allowed_tools:
+        - spawn_worker
+        - send_message
+        - TaskStop
+        - read_local_file
+        - get_current_time
+        - academic_search
+      allowed_capabilities:
+        - context.manage
+        - nlp.analyze
+        - academic.search
+        - learning.documents.search
+        - learning.prerequisites
+        - learning.documents.mind_map
+        - math.calculate
+      denied_capabilities:
+        - business.write
+    worker:
+      allowed_tools: []
+      allowed_capabilities: []
+      denied_tools: []
+      denied_capabilities:
+        - runtime.control
+        - worker.manage
+  custom:
+    modules:
+      - core.nlp_tools
+    entrypoint_group: nlp_agent.tools
+    manifests: {}
+    # 自定义 NLP 工具建议在模块内声明 TOOL_MANIFEST；也可在此集中声明：
+    # manifests:
+    #   my_project.nlp_tools:
+    #     id: nlp-tools
+    #     version: "1.0"
+    #     category: nlp
+    #     prompt_priority: 200
+    #     scopes: [worker]
+    #     capabilities: [nlp.analyze]
+    #     risk: low
+  mcp_servers: {}
+  # Web Access 仅保留受控链接读取 web_fetch。查最新资料由专用 Qwen
+  # preset 的原生联网搜索完成，不配置 Tavily、博查或 SearXNG。
+  web:
+    enabled: true
+    proxy_url: ""                          # 只允许运维配置
+    proxy_url_env: "HTTPS_PROXY"           # 显式信任运维注入的出站代理
+    user_agent: "Nova/1.0 (+web-fetch)"
+    network:
+      connect_timeout_s: 5
+      read_timeout_s: 20
+      max_redirects: 5
+      max_response_bytes: 5000000
+      blocked_cidrs:
+        - "0.0.0.0/8"
+        - "10.0.0.0/8"
+        - "100.64.0.0/10"
+        - "127.0.0.0/8"
+        - "169.254.0.0/16"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
+        - "::1/128"
+        - "fc00::/7"
+        - "fe80::/10"
+    fetch:
+      max_chars: 20000
+      cache_ttl_s: 300
+      allowed_content_types: [text/html, text/plain, application/json]
+  vision:
+    enabled: true
+    max_file_bytes: 10000000
+    max_pixels: 40000000
+    max_pages: 10
+    allowed_media_types: [image/jpeg, image/png, image/webp]
+    allow_remote_url: false
+    preprocessing:
+      auto_rotate: true
+      max_dimension: 4096
+      retry_low_confidence_once: true
+    ocr:
+      # RapidOCR uses PP-OCRv6 Medium detection and recognition on CPU (ONNX Runtime).
+      provider: rapidocr
+      language_default: auto
+      confidence_threshold: 0.75
+    vlm:
+      # Fixed application route; model profile overrides cannot change it.
+      model_route: vision-worker
+      max_image_bytes: 6000000
+      send_ocr_context: true
+      # Fallback billing tiers when the Provider omits visual Token details.
+      # The current VLM path sends the validated upload bytes without resizing,
+      # so these thresholds apply to the decoded dimensions actually sent.
+      standard_image_max_pixels: 1048576
+      high_image_max_pixels: 4194304
+    result:
+      max_chars: 20000
+      retain_raw_ocr: true
+  academic:
+    enabled: true
+    max_results: 5
+    search_cache_ttl_s: 86400
+    metadata_cache_ttl_s: 2592000
+    arxiv:
+      enabled: true
+      base_url: "https://export.arxiv.org/api/query"
+      min_interval_s: 3
+      timeout_s: 15
+    semantic_scholar:
+      enabled: true
+      base_url: "https://api.semanticscholar.org/graph/v1"
+      api_key_env: "SEMANTIC_SCHOLAR_API_KEY"
+      timeout_s: 10
+    crossref:
+      enabled: false
+      base_url: "https://api.crossref.org"
+      mailto_env: "ACADEMIC_CROSSREF_MAILTO"
+      timeout_s: 10
+    reliability:
+      # Without a Redis URL, one local process uses its in-memory limiter/cache.
+      # Once configured, Redis limiter failure pauses arXiv; other providers and
+      # the in-memory cache remain available.
+      redis_enabled: true
+      redis_url_env: "NLP_AGENT_REDIS_URL"
+      redis_key_prefix: "nova:academic"
+      redis_operation_timeout_s: 1
+      circuit_failure_threshold: 3
+      circuit_cooldown_s: 60
+      retry_attempts: 2
+      retry_base_delay_s: 0.5
+      retry_max_delay_s: 4
+  # 示例：
+  # mcp_servers:
+  #   filesystem:
+  #     transport: stdio
+  #     command: npx
+  #     args: ["-y", "@modelcontextprotocol/server-filesystem", ".data"]
+  #     enabled_tools: ["read_file"]
+  #     allow_private_network: false
+  #     read_only_tools: ["read_file"]
+  #     idempotent_tools: []
+  #     high_risk_tools: []
+  #     session_exclusive_tools: []
+  #     global_exclusive_tools: []
+  #     retry_attempts: 2
+  #     max_concurrency: 1
+  #     scopes: [worker]
+
+# Profile 只组合 Skill、能力与工具授权；Skill 本身负责 SOP 指令。
+worker_profiles:
+  web_researcher:
+    description: "仅用于最新、实时、新闻、价格、政策、版本，或用户明确要求联网检索的公开信息；使用 Qwen 原生联网搜索，不用于读取指定 URL。"
+    model: worker-qwen-web
+    execution_mode: one_shot
+    requires_native_search: true
+    inherit_tool_policy: false
+    capabilities: []
+    allowed_tools: []
+  web_reader:
+    description: "仅在用户给出明确的公开 http(s) URL 并要求阅读、提取或总结时使用；直接读取链接，不额外搜索。"
+    inherit_tool_policy: false
+    capabilities: [web.fetch]
+    allowed_tools:
+      - web_fetch
+  visual_researcher:
+    description: "提取图片文字、表格、图表和视觉语义，并给出不确定性。"
+    inherit_tool_policy: false
+    capabilities: [image.analyze]
+    allowed_tools:
+      - image_analyze
+  nlp_calculator:
+    description: "执行独立、确定性的 NLP 教学计算（TF-IDF、PR 曲线、Precision@N、N-gram、BLEU）。"
+    capabilities: [nlp.analyze]
+    allowed_tools:
+      - nlp_tfidf_analyzer
+      - nlp_precision_recall_curve
+      - nlp_precision_at_n
+      - nlp_ngram_analyzer
+      - nlp_bleu_score
+
+# 可按智能体名称覆盖 Worker 模型。
+# agents:
+#   code-reviewer:
+#     model: worker-pro
