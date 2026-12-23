@@ -35,6 +35,23 @@ def _compatible_overrides(value: dict[str, Any]) -> dict[str, Any]:
             profiles.pop(name, None)
 
     tools = override.get("tools")
+    if isinstance(tools, dict):
+        custom = tools.get("custom")
+        if isinstance(custom, dict) and isinstance(custom.get("modules"), list):
+            custom["modules"] = [name for name in custom["modules"]
+                                 if name not in {"core.nlp_tools", "server.runtime.tools.nlp.tools"}]
+        retired = {"nlp_tfidf_analyzer", "nlp_precision_recall_curve", "nlp_precision_at_n",
+                   "nlp_ngram_analyzer", "nlp_bleu_score"}
+        policies = tools.get("policies")
+        if isinstance(policies, dict):
+            for role in policies.values():
+                if isinstance(role, dict):
+                    if isinstance(role.get("allowed_tools"), list):
+                        role["allowed_tools"] = [name for name in role["allowed_tools"] if name not in retired]
+                    if isinstance(role.get("allowed_capabilities"), list):
+                        role["allowed_capabilities"] = [name for name in role["allowed_capabilities"] if name != "nlp.analyze"]
+    if isinstance(profiles, dict):
+        profiles.pop("nlp_calculator", None)
     web = tools.get("web") if isinstance(tools, dict) else None
     if isinstance(web, dict):
         for key in ("search", "allow_provider_override", "trusted_service_hosts"):

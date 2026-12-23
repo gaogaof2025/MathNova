@@ -529,18 +529,6 @@
 | --- | --- |
 | [school.py](runtime/tools/math/school.py) | 提供中学代数、几何、函数和统计计算 |
 
-### 自然语言处理 · runtime/tools/nlp
-
-| 文件 | 职责 |
-| --- | --- |
-| [bleu.py](runtime/tools/nlp/bleu.py) | 计算 BLEU |
-| [classification_metrics.py](runtime/tools/nlp/classification_metrics.py) | 计算分类指标 |
-| [ngrams.py](runtime/tools/nlp/ngrams.py) | 构造和比对 N 元组 |
-| [retrieval_metrics.py](runtime/tools/nlp/retrieval_metrics.py) | 评估检索准确率 |
-| [tfidf.py](runtime/tools/nlp/tfidf.py) | 计算 TF-IDF |
-| [tokenization.py](runtime/tools/nlp/tokenization.py) | 将文本切分为词元 |
-| [tools.py](runtime/tools/nlp/tools.py) | 声明 NLP 工具及清单 |
-
 ### 工具注册 · runtime/tools/registry
 
 | 文件 | 职责 |

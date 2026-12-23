@@ -111,9 +111,7 @@ def _apply_manifest(
 def load_custom_tools(config: CustomToolsConfig, catalog: ToolCatalog) -> list[str]:
     providers: list[tuple[str, Any, Any]] = []
     for module_name in config.modules:
-        # Existing developer overrides may still use the original built-in path.
-        target = "server.runtime.tools.nlp.tools" if module_name == "core.nlp_tools" else module_name
-        module = importlib.import_module(target)
+        module = importlib.import_module(module_name)
         provider = getattr(module, "TOOLS", None) or getattr(module, "get_tools", None)
         if provider is None:
             raise ValueError(f"custom tool module {module_name!r} must expose TOOLS or get_tools")

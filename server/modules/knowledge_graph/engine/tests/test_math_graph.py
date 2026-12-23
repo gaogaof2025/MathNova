@@ -14,8 +14,8 @@ class MathGraphTests(unittest.TestCase):
     def test_course_coverage(self):
         self.assertEqual({c for c, _ in COURSE_FILES}, {"小学", "初中", "高中"})
         self.assertEqual({section.course for section in self.graph.coverage}, {c for c, _ in COURSE_FILES})
-        self.assertEqual(len(self.graph.concepts), 578)
-        self.assertEqual(len(self.graph.relationship_strengths), 1095)
+        self.assertEqual(len(self.graph.concepts), 509)
+        self.assertEqual(len(self.graph.relationship_strengths), 936)
         for stage in ("第一学段", "第二学段", "第三学段", "第四学段"):
             prefixes = {s.area.split("/")[1] for s in self.graph.coverage if s.area.startswith(stage + "/")}
             self.assertEqual(prefixes, {"数与代数", "图形与几何", "统计与概率", "综合与实践"})
