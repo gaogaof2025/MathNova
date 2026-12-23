@@ -48,6 +48,7 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import Select, case, exists, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from server.runtime.models.task_temperature import task_temperature
 from server.runtime.models.usage import UsageAttributionContext, bind_usage_attribution
 from server.runtime.prompts.manager import global_prompt_runtime
 from server.runtime.agents.llm_factory import get_utility_llm
@@ -269,7 +270,7 @@ async def _load_state(
 async def _generate_title(text: str, llm: Any) -> str | None:
     prompt = global_prompt_runtime.render("session.summary", conversation=text)
     response = await llm.ainvoke(
-        [HumanMessage(content=prompt)], max_tokens=MAX_OUTPUT_TOKENS
+        [HumanMessage(content=prompt)], max_tokens=MAX_OUTPUT_TOKENS, temperature=task_temperature("conversation_title")
     )
     return _clean_title(str(getattr(response, "content", "") or "")) or None
 

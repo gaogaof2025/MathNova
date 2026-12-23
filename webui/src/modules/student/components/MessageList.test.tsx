@@ -15,6 +15,12 @@ describe("MessageList session updates", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: originalScrollIntoView });
   });
 
+  it("uses a neutral error for a failed reply without content", () => {
+    const failed: ChatMessage = { ...message("failed-turn", ""), role: "assistant", status: "failed" };
+    render(<MessageList messages={[failed]} loading={false} showReasoning={false} onFollowUp={vi.fn()} />);
+    expect(screen.getByText("本次回复未完成，请稍后重试。")).toBeVisible();
+  });
+
   it("does not treat the browser scrollIntoView return value as an effect cleanup", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn(() => Promise.resolve()) });
@@ -227,7 +233,7 @@ describe("MessageList session updates", () => {
     );
 
     expect(screen.getByText("已经生成的部分答案")).toBeVisible();
-    expect(screen.getByText(/已保留已生成内容/)).toBeVisible();
+    expect(screen.getByText(/已保留生成的内容/)).toBeVisible();
     expect(screen.getByRole("button", { name: /已处理 5s/ })).toBeVisible();
   });
 });

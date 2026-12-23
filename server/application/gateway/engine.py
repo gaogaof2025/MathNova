@@ -162,8 +162,14 @@ class LangGraphAgentEngine:
         reference = None
         if not background and learning_context is not None:
             question = next((m.content for m in reversed(messages) if isinstance(m, HumanMessage) and m.id == turn_id), "")
-            reference = await injection.build(context, turn_id, question, learning_context.mode,
-                                               getattr(teaching_materials, "conversation_history", None))
+            try:
+                reference = await asyncio.wait_for(
+                    injection.build(context, turn_id, question, learning_context.mode,
+                                    getattr(teaching_materials, "conversation_history", None)),
+                    timeout=5,
+                )
+            except Exception as exc:
+                logger.warning("Teaching context skipped (%s)", type(exc).__name__)
         with telemetry_binding, injection.bind(reference):
             event_stream = self._app.astream_events(
                 {"messages": messages}, config=config, version="v2"

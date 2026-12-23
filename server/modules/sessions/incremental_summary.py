@@ -12,6 +12,7 @@ from weakref import WeakValueDictionary
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, func, or_, select
 
+from server.runtime.models.task_temperature import task_temperature
 from server.runtime.context.conversation import ConversationHistory, ConversationTurn, RECENT_TURN_LIMIT, SUMMARY_MAX_CHARS
 from server.infrastructure.observability.tracing import bind_trace
 from server.runtime.models.factory import get_global_model_factory
@@ -130,7 +131,7 @@ async def generate_summary(context: SessionContext, batch: SummaryBatch) -> str:
     with bind_trace(None), bind_usage_attribution(attribution):
         for attempt in range(2):
             async with asyncio.timeout(15):
-                response = await model.ainvoke(messages, temperature=0.3, max_tokens=512,
+                response = await model.ainvoke(messages, temperature=task_temperature("conversation_summary"), max_tokens=512,
                                                config={"metadata": {"compression_internal": True, "model_role": "compression"}})
             summary = response.content.strip() if isinstance(response.content, str) else ""
             if 0 < len(summary) <= SUMMARY_MAX_CHARS:

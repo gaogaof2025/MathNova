@@ -6,6 +6,7 @@ import inspect
 from collections.abc import Iterable
 from typing import Any
 
+from server.runtime.models.task_temperature import task_temperature
 from langchain_core.messages import BaseMessage
 
 
@@ -88,5 +89,6 @@ async def invoke_internal_model(model: Any, messages: list[BaseMessage]) -> Any:
         return await invoke(
             messages,
             config={"metadata": dict(COMPRESSION_INTERNAL_METADATA)},
+            **({"temperature": task_temperature("context_compression")} if "temperature" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()) else {}),
         )
     return await invoke(messages)

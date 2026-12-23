@@ -11,6 +11,7 @@ from typing import Any
 
 from server.modules.learning.context import read_learning_context, LearningContext, LearningProgress, TeachingMaterials
 from server.modules.sessions.context import SessionContext
+from server.modules.learning.emotional_support import RouteDecision
 from server.application.gateway.dispatch import ExecutionAuthorizationContext, TurnTask
 from server.application.gateway.contracts import GatewayEvent
 from server.application.gateway.events import GatewayEventBroker
@@ -529,6 +530,9 @@ class TurnTaskCodec:
                 "context": task.context.model_dump(mode="json"),
                 "turn_id": task.turn_id,
                 "content": task.content,
+                "user_text": task.user_text,
+                "emotion_routing": task.emotion_routing,
+                "safety_hint": task.safety_hint.model_dump(mode="json") if task.safety_hint else None,
                 "learning_context": task.learning_context.model_dump(mode="json") if task.learning_context else None,
                 "learning_progress": task.learning_progress.model_dump(mode="json") if task.learning_progress else None,
                 "teaching_materials": task.teaching_materials.model_dump(mode="json") if task.teaching_materials else None,
@@ -560,6 +564,9 @@ class TurnTaskCodec:
             context=SessionContext.model_validate(value["context"]),
             turn_id=str(value["turn_id"]),
             content=str(value["content"]),
+            user_text=value.get("user_text"),
+            emotion_routing=bool(value.get("emotion_routing", False)),
+            safety_hint=RouteDecision.model_validate(value["safety_hint"]) if value.get("safety_hint") else None,
             learning_context=read_learning_context(value["learning_context"]) if value["learning_context"] else None,
             learning_progress=LearningProgress.model_validate(value["learning_progress"]) if value["learning_progress"] else None,
             teaching_materials=TeachingMaterials.model_validate({key: item for key, item in value["teaching_materials"].items() if key not in {"exercise_blueprint", "review_blueprint"}}) if value["teaching_materials"] else TeachingMaterials(),

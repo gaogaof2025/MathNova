@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Literal, TypedDict
 
+from server.runtime.models.task_temperature import task_temperature
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
@@ -49,7 +50,7 @@ class RouteDecision(BaseModel):
     route: ReplyRoute
     acknowledge_emotion: StrictBool = False
     safety_kind: SafetyKind | None = None
-    clarify: StrictBool = False
+    support_kind: Literal["casual_chat", "emotional_support"] = "emotional_support"
 
     @model_validator(mode="after")
     def validate_route(self) -> RouteDecision:
@@ -59,8 +60,6 @@ class RouteDecision(BaseModel):
             raise ValueError("Only safety routes can have a safety kind")
         if self.acknowledge_emotion and self.route != ReplyRoute.STUDY:
             raise ValueError("Study acknowledgment requires the study route")
-        if self.clarify and self.route != ReplyRoute.SUPPORT:
-            raise ValueError("Clarification requires the support route")
         return self
 
 
@@ -94,8 +93,6 @@ class _CompanionOutput(BaseModel):
 ROUTE_TIMEOUT_S = 8
 SUPPORT_TIMEOUT_S = 15
 HISTORY_TOKENS = 1_200
-CLARIFY_REPLY = "我想弄清楚怎么帮你。你是想聊聊现在的感受，还是想接着学习？"
-SUPPORT_FALLBACK_REPLY = "我这会儿可能没听全。你愿意的话，可以从现在最想说的那一件事开始。"
 
 _ATTACHMENT_SUFFIX = re.compile(
     r"(?:\A|\r?\n\r?\n)---附件---\r?\n"
@@ -318,7 +315,8 @@ def safety_reply(decision: RouteDecision, text: str = "", history: Sequence[Supp
 async def _invoke_json(
     prompt_id: str, text: str, history: Sequence[SupportTurn], *, timeout: int, max_tokens: int,
     conversation_history: ConversationHistory | None = None, image_count: int = 0,
-    learning_mode: str | None = None,
+    learning_mode: str | None = None, regenerate: bool = False,
+    support_kind: Literal["casual_chat", "emotional_support"] = "emotional_support",
 ) -> str:
     body = {
         "message": text,
@@ -333,8 +331,11 @@ async def _invoke_json(
         if prompt_id == "emotion.route":
             body.update(has_image=image_count > 0, image_count=image_count,
                         learning_mode=learning_mode)
+    prompt = global_prompt_runtime.render(prompt_id)
+    if regenerate:
+        prompt += "\n请重新生成符合上述 JSON 格式的简短回复。使用自然的纯文本，不要输出链接、内部标记或额外说明。"
     messages = [
-        SystemMessage(content=global_prompt_runtime.render(prompt_id)),
+        SystemMessage(content=prompt),
         HumanMessage(content=json.dumps(body, ensure_ascii=False)),
     ]
     async with asyncio.timeout(timeout):
@@ -353,7 +354,7 @@ async def _invoke_json(
             model_profile=base.model_profile, route=base.route, reporter_slot=base.reporter_slot,
         )
         with bind_usage_purpose("other"):
-            response = await model.ainvoke(messages, response_format={"type": "json_object"}, max_tokens=max_tokens)
+            response = await model.ainvoke(messages, response_format={"type": "json_object"}, max_tokens=max_tokens, temperature=task_temperature("intent_classification" if prompt_id == "emotion.route" else support_kind))
     if not isinstance(response.content, str):
         raise ValueError("Expected plain JSON")
     return response.content
@@ -383,7 +384,7 @@ async def classify_turn(text: str, history: Sequence[SupportTurn] = (), *,
                                "learning_mode": learning_mode} if conversation_history is not None else {})
             raw = await _invoke_json("emotion.route", plain, history, timeout=ROUTE_TIMEOUT_S, max_tokens=96, **context_kwargs)
             payload = json.loads(raw)
-            if not isinstance(payload, dict) or set(payload) != {"route", "acknowledge_emotion", "safety_kind"}:
+            if not isinstance(payload, dict) or not {"route", "acknowledge_emotion", "safety_kind"}.issubset(payload):
                 raise ValueError("Invalid route response")
             return RouteDecision.model_validate(payload)
         except Exception as error:
@@ -393,16 +394,27 @@ async def classify_turn(text: str, history: Sequence[SupportTurn] = (), *,
                 span.set_status("failed", "emotion_route_unavailable")
             if _study_fallback(plain, history) or (image_count and (not plain or _STUDY_ANSWER.fullmatch(plain))):
                 return RouteDecision(route=ReplyRoute.STUDY, acknowledge_emotion=bool(_FRUSTRATION.search(plain)))
-            return RouteDecision(route=ReplyRoute.SUPPORT, clarify=True)
+            return RouteDecision(route=ReplyRoute.SUPPORT)
+
+
+class _ReplyRejected(ValueError):
+    """A safe reason code for diagnostics, never the model's text."""
+
+
+class SupportGenerationError(RuntimeError):
+    """The model could not produce a usable public reply."""
 
 
 def _approved_reply(reply: str) -> str:
     text = sanitize_public_output(reply).strip()
-    if (
-        not text or len(text) > 380 or len(re.findall(r"[?？]", text)) > 1
-        or text.startswith(("{", "[", chr(96))) or _SENSITIVE_OUTPUT.search(text)
-    ):
-        raise ValueError("Invalid support response")
+    if not text:
+        raise _ReplyRejected("empty_or_internal")
+    if len(text) > 380:
+        raise _ReplyRejected("too_long")
+    if text.startswith(("{", "[", chr(96))):
+        raise _ReplyRejected("unexpected_format")
+    if _SENSITIVE_OUTPUT.search(text):
+        raise _ReplyRejected("restricted_content")
     return text
 
 
@@ -411,27 +423,49 @@ class _SupportGraphState(TypedDict, total=False):
     history: tuple[SupportTurn, ...]
     result: SupportResult
     conversation_history: ConversationHistory
+    support_kind: Literal["casual_chat", "emotional_support"]
 
 
-async def _companion_node(state: _SupportGraphState) -> _SupportGraphState:
-    text = state["text"]
-    history = state["history"]
-    decision = RouteDecision(route=ReplyRoute.SUPPORT)
-    async with async_trace_span("graph.emotion_support") as span:
+async def _generate_support(state: _SupportGraphState) -> SupportResult:
+    text, history = state["text"], state["history"]
+    kwargs = {}
+    if state.get("support_kind") == "casual_chat":
+        kwargs["support_kind"] = "casual_chat"
+    if "conversation_history" in state:
+        kwargs["conversation_history"] = state["conversation_history"]
+    for attempt in range(2):
         try:
-            context_kwargs = ({"conversation_history": state["conversation_history"]} if "conversation_history" in state else {})
-            raw = await _invoke_json("emotion.support", text, history, timeout=SUPPORT_TIMEOUT_S, max_tokens=384, **context_kwargs)
+            raw = await _invoke_json(
+                "emotion.support", text, history, timeout=SUPPORT_TIMEOUT_S, max_tokens=384, **kwargs,
+            )
             output = _CompanionOutput.model_validate_json(raw)
             if output.safety_route:
                 decision = RouteDecision(route=output.safety_route, safety_kind=output.safety_kind)
-                reply = safety_reply(decision, text, history)
-            else:
-                reply = _approved_reply(output.reply)
-        except Exception:
+                return SupportResult(safety_reply(decision, text, history), decision)
+            return SupportResult(_approved_reply(output.reply), RouteDecision(route=ReplyRoute.SUPPORT))
+        except Exception as exc:
+            # Never log raw model output, conversation history or validation inputs.
+            reason = str(exc) if isinstance(exc, _ReplyRejected) else type(exc).__name__
+            logging.getLogger(__name__).warning(
+                "Companion generation failed (attempt=%s, reason=%s)", attempt + 1, reason,
+            )
+            kwargs["regenerate"] = True
+    raise SupportGenerationError("No valid model reply")
+
+
+async def _companion_node(state: _SupportGraphState) -> _SupportGraphState:
+    async with async_trace_span("graph.emotion_support") as span:
+        try:
+            # Both attempts share one deadline. The normal failed-turn UI handles
+            # an outage, so no invented assistant message enters the history.
+            async with asyncio.timeout(SUPPORT_TIMEOUT_S):
+                return {"result": await _generate_support(state)}
+        except (SupportGenerationError, TimeoutError) as exc:
             if span:
                 span.set_status("failed", "emotion_support_unavailable")
-            reply = SUPPORT_FALLBACK_REPLY
-    return {"result": SupportResult(reply=reply, decision=decision)}
+            if isinstance(exc, TimeoutError):
+                logging.getLogger(__name__).warning("Companion generation deadline exceeded")
+            raise
 
 
 _graph = StateGraph(_SupportGraphState)
@@ -442,11 +476,12 @@ _SUPPORT_GRAPH = _graph.compile()
 
 
 async def run_support(text: str, history: Sequence[SupportTurn] = (), *,
-                      conversation_history: ConversationHistory | None = None) -> SupportResult:
+                      conversation_history: ConversationHistory | None = None,
+                      support_kind: Literal["casual_chat", "emotional_support"] = "emotional_support") -> SupportResult:
     plain = text.strip()
     if signal := preflight_safety(plain, history):
         return SupportResult(safety_reply(signal, plain, history), signal)
-    payload = {"text": plain, "history": bounded_history(history)}
+    payload = {"text": plain, "history": bounded_history(history), "support_kind": support_kind}
     if conversation_history is not None:
         payload["conversation_history"] = conversation_history
     state = await _SUPPORT_GRAPH.ainvoke(payload)

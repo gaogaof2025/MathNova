@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import socket
 from functools import partial
+from dataclasses import replace
 from typing import Any, Mapping
 
 from server.infrastructure.config.settings import settings
 from server.application.gateway.contracts import GatewayEventType, TurnStatus
 from server.application.gateway.engine import LangGraphAgentEngine
+from server.application.gateway.study_preparation import StudyPreparation
+from server.modules.sessions.incremental_summary import ConversationSummaryService, ConversationSummaryStore
 from server.infrastructure.redis.transport import (
     RedisEventPublisher,
     RedisTransportConfig,
@@ -198,18 +201,28 @@ async def run_worker() -> None:
         return True
 
     await engine.start(emit)
+    preparation = StudyPreparation(repository)
+    conversations = ConversationSummaryService(ConversationSummaryStore(database_runtime.session_factory))
     executor = InProcessTurnExecutor(
         engine,
         repository,
         emit,
+        prepare_study_turn=preparation._prepare_routed_study_turn,
+        conversation_summaries=conversations,
         on_turn_completed=partial(
             schedule_summary, database_runtime.session_factory
         ),
     )
+    async def execute(task, execution_context):
+        if task.emotion_routing:
+            history = await preparation._emotion_history(task.context)
+            task = replace(task, emotion_history=history)
+        await executor.run(task, execution_context)
+
     fenced_executor = FencedTurnExecutor(
         database_runtime.uow,
         reliability,
-        executor.run,
+        execute,
         worker_id=worker_id,
         lease_s=int(gateway_config.get("mysql_turn_lease_s", 60)),
     )
@@ -252,6 +265,7 @@ async def run_worker() -> None:
         if quota_reaper is not None:
             await quota_reaper.stop()
         await worker.close()
+        await conversations.close()
         await engine.close()
         repository.close()
         quota_snapshot_publisher.close()

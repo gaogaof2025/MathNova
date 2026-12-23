@@ -33,6 +33,7 @@
 | [factory.py](application/gateway/factory.py) | 为宿主创建网关实例 |
 | [mysql_repository.py](application/gateway/mysql_repository.py) | 读写 MySQL 轮次和网关状态 |
 | [repository.py](application/gateway/repository.py) | 提供本地持久化实现与仓储接口 |
+| [study_preparation.py](application/gateway/study_preparation.py) | 共享会话历史与教学轮次准备 |
 | [service.py](application/gateway/service.py) | 协调会话、请求、取消和事件订阅 |
 | [state.py](application/gateway/state.py) | 约定轮次状态读写接口 |
 | [state_factory.py](application/gateway/state_factory.py) | 按配置加载状态工厂 |
@@ -256,7 +257,7 @@
 | [modules/personalization/extractor.py](modules/personalization/extractor.py) | 规则预筛与辅助模型 JSON 调用 |
 | [modules/personalization/evidence.py](modules/personalization/evidence.py) | 原话校验、临时要求过滤及隐式证据窗口 |
 | [modules/personalization/changes.py](modules/personalization/changes.py) | 档案变更、证据与遗忘处理 |
-| [modules/personalization/jobs.py](modules/personalization/jobs.py) | 事务入队、租约与重试 |
+| [modules/personalization/jobs.py](modules/personalization/jobs.py) | 后台转交已完成轮次、任务去重、租约与重试 |
 | [modules/personalization/service.py](modules/personalization/service.py) | 协调提取、历史迁移、记忆反思及索引同步 |
 | [modules/personalization/injection.py](modules/personalization/injection.py) | 按当前会话组装教学背景与召回记录 |
 | [modules/student_profile/schemas.py](modules/student_profile/schemas.py) | 学段、年级、教材和学习背景约束 |
@@ -454,6 +455,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | [contracts.py](runtime/models/contracts.py) | 定义供应商、预设和路由参数 |
+| [task_temperature.py](runtime/models/task_temperature.py) | 辅助任务独立温度配置和校验 |
 | [factory.py](runtime/models/factory.py) | 创建模型和适配器 |
 | [network.py](runtime/models/network.py) | 处理模型请求的网络参数 |
 | [normalization.py](runtime/models/normalization.py) | 统一模型返回结构 |

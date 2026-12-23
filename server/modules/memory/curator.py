@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.runtime.models.task_temperature import task_temperature
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from server.modules.sessions.context import SessionContext
@@ -46,7 +47,7 @@ class MemoryCurator:
         with bind_usage_purpose("memory"):
             result = await get_tool_llm().with_structured_output(
                 MemoryCurationResult
-            ).ainvoke([system, prompt])
+            ).ainvoke([system, prompt], temperature=task_temperature("memory_merge"))
 
         applied = 0
         for operation in result.operations if result else []:

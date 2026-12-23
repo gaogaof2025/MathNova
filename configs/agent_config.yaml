@@ -217,7 +217,7 @@ model_presets:
   conversation-summary:
     model: qwen3.8-flash
     thinking: {enabled: false, effort: none}
-    generation: {max_output_tokens: 512, temperature: 0.3}
+    generation: {max_output_tokens: 512}
     timeouts: {connect_s: 5, first_token_s: 10, stream_idle_s: 10, total_s: 15}
     retry: {max_attempts: 1, base_delay_s: 0, max_delay_s: 0, jitter: none}
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
@@ -540,3 +540,18 @@ worker_profiles:
 # agents:
 #   code-reviewer:
 #     model: worker-pro
+
+# Sampling settings for individual auxiliary requests.
+utility_task_temperatures:
+  casual_chat: 0.8
+  emotional_support: 0.6
+  intent_classification: 0.1
+  conversation_summary: 0.2
+  context_compression: 0.1
+  conversation_title: 0.1
+  personalization_extract: 0.1
+  memory_recall_gate: 0.1
+  memory_merge: 0.1
+  memory_reflection: 0.1
+  mastery_assessment: 0.1
+  mind_map: 0.1

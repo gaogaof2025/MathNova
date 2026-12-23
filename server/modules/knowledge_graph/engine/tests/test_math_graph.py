@@ -12,7 +12,10 @@ class MathGraphTests(unittest.TestCase):
         cls.graph = MathPrerequisiteGraph()
 
     def test_course_coverage(self):
+        self.assertEqual({c for c, _ in COURSE_FILES}, {"小学", "初中", "高中"})
         self.assertEqual({section.course for section in self.graph.coverage}, {c for c, _ in COURSE_FILES})
+        self.assertEqual(len(self.graph.concepts), 578)
+        self.assertEqual(len(self.graph.relationship_strengths), 1095)
         for stage in ("第一学段", "第二学段", "第三学段", "第四学段"):
             prefixes = {s.area.split("/")[1] for s in self.graph.coverage if s.area.startswith(stage + "/")}
             self.assertEqual(prefixes, {"数与代数", "图形与几何", "统计与概率", "综合与实践"})
@@ -25,11 +28,11 @@ class MathGraphTests(unittest.TestCase):
         self.assertEqual(covered, set(self.graph.concepts))
         self.assertIn(
             "闭区间最值与优化",
-            {node.name for node in self.graph.list_course_concepts("高中选修B")},
+            {node.name for node in self.graph.list_course_concepts("高中")},
         )
         self.assertIn(
             "拉格朗日中值定理",
-            {node.name for node in self.graph.list_course_concepts("高中选修E")},
+            {node.name for node in self.graph.list_course_concepts("高中")},
         )
 
     def test_every_endpoint_and_order(self):

@@ -13,13 +13,7 @@ DIFFICULTIES = {"B": "beginner", "I": "intermediate", "A": "advanced"}
 COURSE_FILES = (
     ("小学", "primary.txt"),
     ("初中", "middle.txt"),
-    ("高中必修", "high_school_all.txt"),
-    ("高中选择性必修", "high_school_all.txt"),
-    ("高中选修A", "high_school_all.txt"),
-    ("高中选修B", "high_school_all.txt"),
-    ("高中选修C", "high_school_all.txt"),
-    ("高中选修D", "high_school_all.txt"),
-    ("高中选修E", "high_school_all.txt"),
+    ("高中", "high_school_all.txt"),
 )
 DATA_DIR = Path(__file__).with_name("curriculum")
 

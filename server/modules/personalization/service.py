@@ -269,8 +269,16 @@ def sweep():
 
 async def run(redis=None):
     next_sweep = 0
+    next_relay = 0
     while policy.enabled:
         try:
+            if time.monotonic() >= next_relay:
+                try:
+                    await asyncio.to_thread(jobs.relay_completed_turns)
+                    next_relay = time.monotonic() + 1
+                except Exception as exc:
+                    logger.warning("Teaching job relay unavailable (%s)", type(exc).__name__)
+                    next_relay = time.monotonic() + 5
             if time.monotonic() >= next_sweep:
                 next_sweep = time.monotonic() + 3600
                 leader = True

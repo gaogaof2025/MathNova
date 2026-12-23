@@ -59,12 +59,17 @@ def load_runtime_config() -> dict[str, Any]:
     with BASE_CONFIG_PATH.open("r", encoding="utf-8") as file:
         base = yaml.safe_load(file) or {}
     if not OVERRIDE_PATH.exists():
+        from server.infrastructure.config.task_temperatures import UtilityTaskTemperatures
+        UtilityTaskTemperatures.model_validate(base.get("utility_task_temperatures", {}))
         return base
     with OVERRIDE_PATH.open("r", encoding="utf-8") as file:
         override = yaml.safe_load(file) or {}
     if not isinstance(override, dict):
         raise ValueError(f"runtime override must be a mapping: {OVERRIDE_PATH}")
-    return _merge(base, _compatible_overrides(override))
+    merged = _merge(base, _compatible_overrides(override))
+    from server.infrastructure.config.task_temperatures import UtilityTaskTemperatures
+    UtilityTaskTemperatures.model_validate(merged.get("utility_task_temperatures", {}))
+    return merged
 
 
 def load_runtime_overrides() -> dict[str, Any]:

@@ -8,6 +8,7 @@ from sqlalchemy.dialects.mysql import insert
 
 from server.infrastructure.config.settings import settings
 from server.infrastructure.database.mysql.models import (
+    OutboxMessageModel as Outbox,
     PersonalizationJobModel as Job,
     UserModel,
 )
@@ -44,6 +45,28 @@ def enqueue_turn(conn, turn):
             ON DUPLICATE KEY UPDATE job_key=nlp_personalization_jobs.job_key
         """),
             {"id": turn},
+        )
+
+
+def relay_completed_turns(limit: int = 32) -> None:
+    """Move durable notices to the job queue. A failure leaves notices for retry."""
+    if not policy.enabled:
+        return
+    with engine().begin() as conn:
+        # A non-locking read avoids blocking new replies while the jobs table
+        # is unavailable. Concurrent relays are safe via the unique job key.
+        notices = conn.execute(
+            select(Outbox.id, Outbox.payload_json)
+            .where(Outbox.status == "personalization", Outbox.topic == "turn.completed")
+            .order_by(Outbox.available_at, Outbox.id)
+            .limit(limit)
+        ).all()
+        if not notices:
+            return
+        for notice in notices:
+            enqueue_turn(conn, notice.payload_json["turn_id"])
+        conn.execute(
+            Outbox.__table__.delete().where(Outbox.id.in_([n.id for n in notices]))
         )
 
 

@@ -6,6 +6,7 @@ import re
 from datetime import date
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from server.runtime.models.task_temperature import task_temperature
 from server.infrastructure.observability.tracing import bind_trace
 from server.runtime.agents.llm_factory import get_utility_llm
 from server.runtime.prompts import global_prompt_runtime
@@ -29,6 +30,7 @@ async def ask(name, payload, tokens, timeout=25):
                 ],
                 response_format={"type": "json_object"},
                 max_tokens=tokens,
+                temperature=task_temperature({"extract": "personalization_extract", "recall_gate": "memory_recall_gate", "merge": "memory_merge", "reflect": "memory_reflection"}[name]),
                 config={
                     "metadata": {"compression_internal": True, "model_role": "utility"}
                 },

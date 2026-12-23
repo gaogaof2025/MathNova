@@ -292,7 +292,7 @@ class InProcessTurnExecutor:
             task.turn_id,
             TurnStatus.FAILED,
             error_kind=type(error).__name__,
-            error_message="这次回复暂未完成，请稍后再试。" if task.emotion_routing else str(error),
+            error_message="本次回复未完成，请稍后重试。" if task.emotion_routing else str(error),
             **self._fence(execution_context),
         )
         await self._emit_terminal_for_state(
@@ -373,6 +373,11 @@ class InProcessTurnExecutor:
         else:
             final_text = await self._run_engine(task)
             final_text = await self._finalize_learning(task, final_text)
+        # An engine can suppress CancelledError and return after the deadline.
+        # Never persist that late answer or schedule work for it.
+        workflow = asyncio.current_task()
+        if workflow is not None and workflow.cancelling():
+            raise asyncio.CancelledError
         updated = await asyncio.to_thread(
             self._repository.update_turn,
             task.turn_id,
@@ -437,13 +442,10 @@ class InProcessTurnExecutor:
         if decision.route in (emotional_support.ReplyRoute.SAFETY_CHECK, emotional_support.ReplyRoute.URGENT):
             with trace_span("graph.emotion_support"):
                 return emotional_support.safety_reply(decision, text, task.emotion_history), decision
-        if decision.clarify:
-            with trace_span("graph.emotion_support"):
-                return emotional_support.CLARIFY_REPLY, decision
+        kwargs = {"support_kind": decision.support_kind} if decision.support_kind == "casual_chat" else {}
         if task.conversation_history is not None:
-            result = await emotional_support.run_support(text, task.emotion_history, conversation_history=task.conversation_history)
-        else:
-            result = await emotional_support.run_support(text, task.emotion_history)
+            kwargs["conversation_history"] = task.conversation_history
+        result = await emotional_support.run_support(text, task.emotion_history, **kwargs)
         return result.reply, result.decision
 
     async def _run_turn_with_timeout(

@@ -4,6 +4,7 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from server.runtime.models.task_temperature import task_temperature
 from server.infrastructure.observability.tracing import bind_trace
 from server.runtime.models.factory import get_global_model_factory
 from server.modules.knowledge_graph.service import graph
@@ -39,7 +40,7 @@ async def assess_answer(task) -> list[dict]:
             model = get_global_model_factory().build_preset("utility-flash", thinking_enabled=False)
             response = await model.ainvoke(
                 [SystemMessage(content=prompt), HumanMessage(content=json.dumps(payload, ensure_ascii=False))],
-                response_format={"type": "json_object"}, max_tokens=320,
+                response_format={"type": "json_object"}, max_tokens=320, temperature=task_temperature("mastery_assessment"),
             )
     assessments = json.loads(response.content).get("assessments")
     if not isinstance(assessments, list):

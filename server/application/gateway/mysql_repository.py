@@ -68,6 +68,9 @@ class MySQLGatewayRepository:
     ) -> None:
         if not url.startswith("mysql+aiomysql://"):
             raise ValueError("MySQL Gateway repository requires mysql+aiomysql DSN")
+        from server.modules.personalization.schemas import policy
+
+        self._personalization_enabled = policy.enabled
         self._engine = create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"), pool_pre_ping=True)
         self.knowledge_point_prompt_budget = max(1, knowledge_point_prompt_budget)
         self.quota_service = QuotaService(self._engine) if quota_enforcement else None
@@ -271,7 +274,7 @@ class MySQLGatewayRepository:
         preserve_terminal = False
         with self._runtime_begin() as c:
             current = c.execute(
-                text("SELECT user_id,result_text,error_message,status,error_kind,claim_generation,learning_state_json FROM nlp_turns WHERE id=:id FOR UPDATE"),
+                text("SELECT user_id,result_text,error_message,status,error_kind,claim_generation,learning_state_json,reply_route FROM nlp_turns WHERE id=:id FOR UPDATE"),
                 {"id": turn_id},
             ).mappings().first()
             if current is None:
@@ -319,9 +322,19 @@ class MySQLGatewayRepository:
                     {"status": status.value, "result": final_text, "kind": error_kind, "message": stored_error,
                      "route": reply_route, "terminal": int(terminal), "id": turn_id},
                 )
-                if status == TurnStatus.COMPLETED and final_text:
-                    from server.modules.personalization.jobs import enqueue_turn
-                    enqueue_turn(c, turn_id)
+                # Persist only a completion notice here. The background consumer owns
+                # all access to the personalization tables, in its own transaction.
+                if (
+                    status == TurnStatus.COMPLETED and final_text
+                    and current["status"] != "completed"
+                    and (reply_route or current["reply_route"] or "study") == "study"
+                    and self._personalization_enabled
+                ):
+                    c.execute(
+                        text("""INSERT INTO nlp_outbox_messages(id,topic,payload_json,status)
+                                VALUES(UUID(),'turn.completed',JSON_OBJECT('turn_id',:id),'personalization')"""),
+                        {"id": turn_id},
+                    )
             if not preserve_terminal and dispatch_payload is not None:
                 c.execute(text("INSERT INTO nlp_outbox_messages(id,topic,payload_json,status) VALUES(UUID(),'turn.dispatch',:payload,'pending')"), {"payload": json.dumps({"turn_id": turn_id, "task": dispatch_payload})})
             if storage is not None:
@@ -395,7 +408,7 @@ class MySQLGatewayRepository:
             reservation = storage.reserve(StorageBucket.CORE, delta, resource_type="turn_state", resource_key=turn_id)
             connection.execute(
                 text("UPDATE nlp_turns SET learning_state_json=:state WHERE id=:id"),
-                {"id": turn_id},
+                {"id": turn_id, "state": state_json},
             )
             storage.finalize(reservation, reconcile=True)
         return True

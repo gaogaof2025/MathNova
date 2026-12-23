@@ -12,6 +12,7 @@ from uuid import UUID
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from server.runtime.models.task_temperature import task_temperature
 from server.runtime.models.factory import get_global_model_factory
 from server.runtime.models.usage import bind_usage_purpose
 from server.runtime.tools.web.fetch_tool import web_fetch
@@ -303,7 +304,7 @@ async def _outline_json(task, payload):
                 "禁止补写资料没有的知识点、来源或页码。合并大纲时保留各小节的主要知识和原有资料编号。"
             )),
             HumanMessage(content=json.dumps({"任务": task, "资料": payload}, ensure_ascii=False)),
-        ], response_format={"type": "json_object"}, max_tokens=3900)
+        ], temperature=task_temperature("mind_map"), response_format={"type": "json_object"}, max_tokens=3900)
     return Outline.model_validate_json(reply.content)
 
 
