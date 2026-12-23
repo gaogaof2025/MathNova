@@ -5,7 +5,6 @@ from server.runtime.tools.execution.runtime import (
     ToolCatalog, ToolDescriptor, ToolRetryPolicy, ToolRisk, ToolScope, ToolSource, global_tool_runtime,
 )
 from server.runtime.tools.vision.execution import IMAGE_TOOL_TIMEOUT_S, IMAGE_TOOL_CONCURRENCY
-from server.runtime.tools.academic.search_tool import academic_search
 from server.runtime.tools.files.read import read_local_file
 from server.runtime.tools.vision.analyze_tool import image_analyze
 from server.runtime.tools.math.school import SCHOOL_MATH_TOOLS
@@ -60,21 +59,6 @@ def register_builtin_tools(catalog: ToolCatalog | None = None) -> list[str]:
             max_concurrency=4,
             retry=ToolRetryPolicy(max_attempts=2),
             factory=lambda: web_fetch.model_copy(deep=True),
-        ),
-        ToolDescriptor(
-            name=academic_search.name,
-            description=academic_search.description,
-            source=ToolSource.BUILTIN,
-            provider="academic-open-apis",
-            scopes=frozenset({ToolScope.COORDINATOR, ToolScope.WORKER}),
-            capabilities=frozenset({"academic.search"}),
-            risk=ToolRisk.MEDIUM,
-            read_only=True,
-            concurrency_safe=True,
-            timeout_s=35,
-            max_concurrency=4,
-            retry=ToolRetryPolicy(max_attempts=1),
-            factory=lambda: academic_search.model_copy(deep=True),
         ),
         ToolDescriptor(
             name=image_analyze.name,

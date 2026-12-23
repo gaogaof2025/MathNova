@@ -131,7 +131,6 @@ class TraceRun:
             return
         allowed_fields = {
             "search_learning_documents": ("query",),
-            "academic_search": ("query",),
             "get_current_time": ("timezone",),
             "spawn_worker": ("agent_name", "join", "wait_mode", "quorum"),
         }

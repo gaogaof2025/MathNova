@@ -399,11 +399,9 @@ tools:
         - TaskStop
         - read_local_file
         - get_current_time
-        - academic_search
       allowed_capabilities:
         - context.manage
         - nlp.analyze
-        - academic.search
         - learning.documents.search
         - learning.prerequisites
         - learning.documents.mind_map
@@ -489,39 +487,6 @@ tools:
     result:
       max_chars: 20000
       retain_raw_ocr: true
-  academic:
-    enabled: true
-    max_results: 5
-    search_cache_ttl_s: 86400
-    metadata_cache_ttl_s: 2592000
-    arxiv:
-      enabled: true
-      base_url: "https://export.arxiv.org/api/query"
-      min_interval_s: 3
-      timeout_s: 15
-    semantic_scholar:
-      enabled: true
-      base_url: "https://api.semanticscholar.org/graph/v1"
-      api_key_env: "SEMANTIC_SCHOLAR_API_KEY"
-      timeout_s: 10
-    crossref:
-      enabled: false
-      base_url: "https://api.crossref.org"
-      mailto_env: "ACADEMIC_CROSSREF_MAILTO"
-      timeout_s: 10
-    reliability:
-      # Without a Redis URL, one local process uses its in-memory limiter/cache.
-      # Once configured, Redis limiter failure pauses arXiv; other providers and
-      # the in-memory cache remain available.
-      redis_enabled: true
-      redis_url_env: "NLP_AGENT_REDIS_URL"
-      redis_key_prefix: "nova:academic"
-      redis_operation_timeout_s: 1
-      circuit_failure_threshold: 3
-      circuit_cooldown_s: 60
-      retry_attempts: 2
-      retry_base_delay_s: 0.5
-      retry_max_delay_s: 4
   # 示例：
   # mcp_servers:
   #   filesystem:

@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { vi } from "vitest";
 
-import { MarkdownContent, normalizeTrustedAcademicLink, stripInternalChatMetadata } from "./MarkdownContent";
+import { MarkdownContent, stripInternalChatMetadata } from "./MarkdownContent";
 
 it("shows a saved mind-map preview and a same-origin PNG download", () => {
   const base = "/api/v1/learning/documents/mind-maps/11111111-1111-4111-8111-111111111111";
@@ -88,56 +88,22 @@ describe("MarkdownContent LaTeX delimiters", () => {
   it("renders safe HTTP(S) links while rejecting credentialed and non-default-port URLs", () => {
     render(
       <MarkdownContent>{String.raw`
-[arXiv 论文](https://arxiv.org/abs/1706.03762)
-[DOI 链接](https://doi.org/10.1145/3442188.3445922)
-[ACL 论文](https://aclanthology.org/2020.acl-main.1/)
-[Semantic Scholar](https://www.semanticscholar.org/paper/1706.03762)
-[Google Scholar](https://scholar.google.com/scholar?q=Attention+Is+All+You+Need)
-[明文 HTTP](http://arxiv.org/abs/1706.03762)
-[子域名伪装](https://arxiv.org.evil.example/phish)
-[参数诱导](https://evil.example/?next=arxiv.org)
-[包含凭据](https://user:pass@arxiv.org/abs/1706.03762)
-[非默认端口](https://arxiv.org:8443/abs/1706.03762)
+[Lesson](https://math.example/lesson?unit=1)
+[HTTP](http://math.example/lesson)
+[Credentials](https://user:pass@math.example/lesson)
+[Port](https://math.example:8443/lesson)
       `}</MarkdownContent>,
     );
 
-    const arxivLink = screen.getByRole("link", { name: "arXiv 论文" });
-    expect(arxivLink).toHaveAttribute("href", "https://arxiv.org/abs/1706.03762");
-    expect(arxivLink).toHaveAttribute("target", "_blank");
-    expect(arxivLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const doiLink = screen.getByRole("link", { name: "DOI 链接" });
-    expect(doiLink).toHaveAttribute("href", "https://doi.org/10.1145/3442188.3445922");
-    expect(doiLink).toHaveAttribute("target", "_blank");
-    expect(doiLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const aclLink = screen.getByRole("link", { name: "ACL 论文" });
-    expect(aclLink).toHaveAttribute("href", "https://aclanthology.org/2020.acl-main.1/");
-    expect(aclLink).toHaveAttribute("target", "_blank");
-    expect(aclLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const s2Link = screen.getByRole("link", { name: "Semantic Scholar" });
-    expect(s2Link).toHaveAttribute("href", "https://www.semanticscholar.org/paper/1706.03762?utm_source=api");
-    expect(s2Link).toHaveAttribute("target", "_blank");
-    expect(s2Link).toHaveAttribute("rel", "noopener noreferrer");
-
-    const scholarLink = screen.getByRole("link", { name: "Google Scholar" });
-    expect(scholarLink).toHaveAttribute("href", "https://scholar.google.com/scholar?q=Attention+Is+All+You+Need");
-    expect(scholarLink).toHaveAttribute("target", "_blank");
-    expect(scholarLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    expect(screen.getByRole("link", { name: "明文 HTTP" })).toHaveAttribute("href", "http://arxiv.org/abs/1706.03762");
-    expect(screen.getByRole("link", { name: "子域名伪装" })).toHaveAttribute("href", "https://arxiv.org.evil.example/phish");
-    expect(screen.getByRole("link", { name: "参数诱导" })).toHaveAttribute("href", "https://evil.example/?next=arxiv.org");
-    expect(screen.getByText("包含凭据")).not.toHaveAttribute("href");
-    expect(screen.getByText("非默认端口")).not.toHaveAttribute("href");
-  });
-
-  it("normalizes Semantic Scholar attribution parameters", () => {
-    expect(normalizeTrustedAcademicLink("https://www.semanticscholar.org/paper/id?utm_source=other&x=1"))
-      .toBe("https://www.semanticscholar.org/paper/id?utm_source=api&x=1");
-    expect(normalizeTrustedAcademicLink("http://www.semanticscholar.org/paper/id")).toBeNull();
-    expect(normalizeTrustedAcademicLink("https://www.semanticscholar.org.evil.example/paper/id")).toBeNull();
+    const lesson = screen.getByRole("link", { name: "Lesson" });
+    expect(lesson).toHaveAttribute("href", "https://math.example/lesson?unit=1");
+    expect(lesson).toHaveAttribute("target", "_blank");
+    expect(lesson).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByRole("link", { name: "HTTP" })).toHaveAttribute("href", "http://math.example/lesson");
+    for (const name of ["Credentials", "Port"]) {
+      expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+      expect(screen.getByText(name)).toHaveClass("external-link-removed");
+    }
   });
 
   it("renders Markdown image alt text as a figure caption", () => {

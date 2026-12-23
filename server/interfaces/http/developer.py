@@ -109,10 +109,6 @@ async def developer_snapshot(
                 "writable": path.exists() and path.is_dir(),
             }
         )
-    from server.runtime.tools.academic.service import academic_metrics_snapshot
-
-    tools = _tool_snapshot()
-    tools["academic_metrics"] = await academic_metrics_snapshot()
     return {
         "runtime": health.model_dump(mode="json"),
         "features": {
@@ -134,7 +130,7 @@ async def developer_snapshot(
             ),
             "providers": providers,
         },
-        "tools": tools,
+        "tools": _tool_snapshot(),
         "skills": _skills_snapshot(),
         "agents": {
             "runtime": _safe(raw.get("agent_runtime", {})),

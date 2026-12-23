@@ -489,19 +489,6 @@
 | --- | --- |
 | [loader.py](runtime/skills/loader.py) | 加载技能定义和子智能体配置 |
 
-### 学术检索 · runtime/tools/academic
-
-| 文件 | 职责 |
-| --- | --- |
-| [arxiv.py](runtime/tools/academic/arxiv.py) | 查询 arXiv |
-| [contracts.py](runtime/tools/academic/contracts.py) | 定义论文记录和搜索参数 |
-| [normalize.py](runtime/tools/academic/normalize.py) | 规范化论文元数据 |
-| [provider.py](runtime/tools/academic/provider.py) | 约定学术数据源接口 |
-| [runtime.py](runtime/tools/academic/runtime.py) | 配置查询运行资源 |
-| [search_tool.py](runtime/tools/academic/search_tool.py) | 暴露学术搜索工具 |
-| [semantic_scholar.py](runtime/tools/academic/semantic_scholar.py) | 查询 Semantic Scholar |
-| [service.py](runtime/tools/academic/service.py) | 合并和去重论文检索结果 |
-
 ### 任务控制 · runtime/tools/control
 
 | 文件 | 职责 |

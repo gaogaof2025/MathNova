@@ -39,7 +39,6 @@ dependencies = [
     "opencv-python-headless>=4.8",
     "numpy>=1.26",
     "python-multipart>=0.0.20",
-    "defusedxml>=0.7.1",
     "pypdf>=6.6",
     "jieba>=0.42.1",
 ]

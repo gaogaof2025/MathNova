@@ -232,11 +232,6 @@ def build_lifespan(gateway_factory, auth_injected, database_auth, hub):
                 await asyncio.gather(quota_snapshot_listener, return_exceptions=True)
             if quota_snapshot_publisher is not None:
                 quota_snapshot_publisher.close()
-            from server.runtime.tools.academic.service import (
-                close_academic_search_service,
-            )
-
-            await close_academic_search_service()
             await gateway.begin_shutdown()
             await hub.close()
             await gateway.close()
