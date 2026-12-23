@@ -355,7 +355,7 @@
 | [rerank.py](modules/retrieval/rerank.py) | 对候选片段重排序 |
 | [retrieval.py](modules/retrieval/retrieval.py) | 组合检索结果与证据 |
 | [search_repository.py](modules/retrieval/search_repository.py) | 执行全文和向量查询 |
-| [terms.py](modules/retrieval/terms.py) | 标准化关键词和检索表达式 |
+| [terms.py](modules/retrieval/terms.py) | 中文分词、关键词标准化以及 BM25 词频和长度统计 |
 
 ### 会话 · modules/sessions
 

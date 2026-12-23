@@ -2,6 +2,8 @@
 
 import re
 import unicodedata
+import json
+from collections import Counter
 
 import jieba
 
@@ -49,8 +51,15 @@ def query_terms(text: str) -> tuple[str, ...]:
 
 
 def index_terms(filename, heading_path, content):
-    return {"title_terms": " ".join(terms(filename)), "heading_terms": " ".join(terms(" ".join(heading_path))),
-            "body_terms": " ".join(terms(content))}
+    title = terms(filename)
+    headings = terms(" ".join(heading_path))
+    body = terms(content)
+    # Represent the existing filename/heading preference as repeated terms.
+    # BM25 still uses exact counts and length normalization on this token stream.
+    counts = Counter(title * 3 + headings * 2 + body)
+    return {"title_terms": " ".join(title), "heading_terms": " ".join(headings),
+            "body_terms": " ".join(body), "bm25_terms": json.dumps(counts, ensure_ascii=False),
+            "bm25_length": sum(counts.values())}
 
 
 def keyword_coverage(query: tuple[str, ...], *texts: str) -> float:

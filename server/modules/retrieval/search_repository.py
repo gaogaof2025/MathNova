@@ -9,6 +9,9 @@ from .embedding_repository import MODEL
 from .repository import RETRIEVAL_READY_SQL
 from .terms import TEXT_VECTOR_SQL, index_terms
 
+BM25_K1 = 1.2
+BM25_B = 0.75
+
 
 _JOIN = """
     FROM rag_documents d JOIN rag_index_versions v ON v.document_id=d.id
@@ -100,19 +103,55 @@ class SearchRepository:
     def keywords(self, scope, query, limit):
         if not query:
             return []
-        # Each value is already one normalized token. Bind it as a parameter and
-        # quote each lexeme in PostgreSQL before joining the OR expression.
+        # The GIN index selects candidates; BM25 scores use exact term counts
+        # and aggregate statistics restricted to the same authorized corpus.
         with self.engine.connect() as conn:
             rows = conn.execute(text(f"""
-                WITH search AS (
+                WITH query_words AS (
+                    SELECT DISTINCT term FROM unnest(CAST(:words AS text[])) AS term
+                ),
+                query_tree AS (
                     SELECT to_tsquery('simple', string_agg(quote_literal(term), ' | ')) AS q
-                    FROM unnest(CAST(:words AS text[])) AS term
+                    FROM query_words
+                ),
+                corpus AS MATERIALIZED (
+                    SELECT c.version_id, c.ordinal, c.bm25_length
+                    {_JOIN} {_SCOPE}
+                    AND c.bm25_terms IS NOT NULL AND c.bm25_length IS NOT NULL
+                ),
+                statistics AS (
+                    SELECT count(*)::double precision AS n,
+                           avg(bm25_length)::double precision AS avgdl
+                    FROM corpus
+                ),
+                matched AS (
+                    SELECT c.version_id, c.ordinal, c.bm25_length, q.term,
+                           (c.bm25_terms ->> q.term)::double precision AS tf
+                    {_JOIN}
+                    JOIN corpus eligible ON eligible.version_id=c.version_id AND eligible.ordinal=c.ordinal
+                    CROSS JOIN query_words q
+                    WHERE c.search_vector @@ (SELECT q FROM query_tree)
+                      AND (c.bm25_terms ->> q.term)::integer > 0
+                ),
+                frequencies AS (
+                    SELECT term, count(*)::double precision AS df FROM matched GROUP BY term
+                ),
+                scores AS (
+                    SELECT m.version_id,m.ordinal,
+                        sum(ln(1.0 + (s.n - f.df + 0.5) / (f.df + 0.5)) *
+                            (m.tf * (:k1 + 1.0)) /
+                            (m.tf + :k1 * (1.0 - :b + :b * m.bm25_length /
+                                NULLIF(s.avgdl, 0.0)))) AS score
+                    FROM matched m JOIN frequencies f ON f.term=m.term
+                    CROSS JOIN statistics s
+                    GROUP BY m.version_id,m.ordinal
                 )
-                SELECT {_FIELDS} {_JOIN} {_SCOPE}
-                  AND c.search_vector @@ (SELECT q FROM search)
-                ORDER BY ts_rank_cd(c.search_vector,(SELECT q FROM search)) DESC, c.version_id,c.ordinal
+                SELECT {_FIELDS} {_JOIN}
+                JOIN scores ON scores.version_id=c.version_id AND scores.ordinal=c.ordinal
+                ORDER BY scores.score DESC, c.version_id,c.ordinal
                 LIMIT :limit
-            """), {**self._parameters(scope), "words": list(query), "limit": limit}).mappings()
+            """), {**self._parameters(scope), "words": list(query), "limit": limit,
+                    "k1": BM25_K1, "b": BM25_B}).mappings()
             return [Candidate(**row) for row in rows]
 
     def dense(self, scope, vector, limit):
@@ -139,12 +178,13 @@ class SearchRepository:
                 SELECT c.version_id, c.ordinal, c.content, c.heading_path, d.filename
                 FROM rag_chunks c JOIN rag_index_versions v ON v.id=c.version_id
                 JOIN rag_documents d ON d.id=v.document_id
-                WHERE c.search_vector IS NULL AND c.security_version=1
+                WHERE (c.search_vector IS NULL OR c.bm25_terms IS NULL OR c.bm25_length IS NULL) AND c.security_version=1
                 ORDER BY c.version_id,c.ordinal LIMIT :limit FOR UPDATE OF c SKIP LOCKED
             """), {"limit": limit}).mappings().all()
             if rows:
                 conn.execute(text(f"""
-                    UPDATE rag_chunks SET search_vector={TEXT_VECTOR_SQL}
+                    UPDATE rag_chunks SET search_vector={TEXT_VECTOR_SQL},
+                        bm25_terms=CAST(:bm25_terms AS jsonb), bm25_length=:bm25_length
                     WHERE version_id=:version_id AND ordinal=:ordinal
                 """), [{"version_id": r["version_id"], "ordinal": r["ordinal"],
                         **index_terms(r["filename"], r["heading_path"], r["content"])} for r in rows])

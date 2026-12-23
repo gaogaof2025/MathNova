@@ -15,7 +15,8 @@ RETRIEVAL_READY_SQL = """
     AND v.chunk_count>0 AND v.embedding_count=v.chunk_count
     AND NOT EXISTS (
         SELECT 1 FROM rag_chunks unindexed
-        WHERE unindexed.version_id=v.id AND unindexed.search_vector IS NULL
+        WHERE unindexed.version_id=v.id AND unindexed.security_version=1
+          AND (unindexed.search_vector IS NULL OR unindexed.bm25_length IS NULL OR unindexed.bm25_terms IS NULL)
     )
 """
 
@@ -240,9 +241,9 @@ class RagRepository:
                 """), [{"id": job.id, "ordinal": ordinal, "digest": digest} for ordinal, digest in rejected])
             insert = text(f"""
                 INSERT INTO rag_chunks(version_id,ordinal,content,token_count,heading_path,line_start,
-                                       line_end,page_start,page_end,images,search_vector,security_version)
+                                       line_end,page_start,page_end,images,search_vector,security_version,bm25_terms,bm25_length)
                 VALUES(:version_id,:ordinal,:content,:token_count,:heading_path,:line_start,
-                       :line_end,:page_start,:page_end,:images,{TEXT_VECTOR_SQL},1)
+                       :line_end,:page_start,:page_end,:images,{TEXT_VECTOR_SQL},1,CAST(:bm25_terms AS jsonb),:bm25_length)
             """)
             for start in range(0, len(chunks), 250):
                 conn.execute(insert, [dict(version_id=job.id, **asdict(c),
