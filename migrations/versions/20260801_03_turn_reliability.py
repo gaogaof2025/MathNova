@@ -6,7 +6,7 @@ Revises: 20260801_02
 
 from alembic import op
 
-from server.infrastructure.mysql.models import DeadLetterModel, OutboxMessageModel, ToolCallModel, TurnCancellationModel
+from server.infrastructure.database.mysql.models import DeadLetterModel, OutboxMessageModel, ToolCallModel, TurnCancellationModel
 
 revision = "20260801_03"
 down_revision = "20260801_02"

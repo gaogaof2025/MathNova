@@ -10,10 +10,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from configs.settings import settings
-from server.rag.retrieval import RESULT_LIMIT, Retrieval, pack_results
-from server.rag.search_repository import SearchRepository
-from server.study_documents.repository import DocumentRepository
+from server.infrastructure.config.settings import settings
+from server.modules.retrieval.retrieval import RESULT_LIMIT, Retrieval, pack_results
+from server.modules.retrieval.search_repository import SearchRepository
+from server.modules.documents.repository import DocumentRepository
 
 
 class ExpectedChunk(BaseModel):

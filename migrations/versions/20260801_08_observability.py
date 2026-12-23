@@ -4,7 +4,7 @@ Revision ID: 20260801_08
 Revises: 20260801_07
 """
 from alembic import op
-from server.infrastructure.mysql.models import ObservabilityRecordModel
+from server.infrastructure.database.mysql.models import ObservabilityRecordModel
 
 revision = "20260801_08"
 down_revision = "20260801_07"

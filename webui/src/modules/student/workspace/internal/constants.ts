@@ -7,5 +7,4 @@ export const DEFAULT_SETTINGS: UserSettings = {
   reduce_motion: false,
   show_reasoning: false,
   stream_render_interval_ms: 30,
-  model_profile: "deepseek",
 };

@@ -4,7 +4,7 @@ Revision ID: 20260801_06
 Revises: 20260801_05
 """
 from alembic import op
-from server.infrastructure.mysql.models import AgentCheckpointModel, ConversationTranscriptModel, MemoryDocumentModel, RuntimeConfigVersionModel, ToolAuditModel
+from server.infrastructure.database.mysql.models import AgentCheckpointModel, ConversationTranscriptModel, MemoryDocumentModel, RuntimeConfigVersionModel, ToolAuditModel
 
 revision = "20260801_06"
 down_revision = "20260801_05"

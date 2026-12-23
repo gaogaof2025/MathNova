@@ -7,7 +7,7 @@ Create Date: 2026-08-01 00:00:00
 
 from alembic import op
 
-from server.infrastructure.mysql.models import (
+from server.infrastructure.database.mysql.models import (
     BlueprintRubricModel, ConversationMessageModel, ConversationModel, CourseCatalogModel,
     CourseCatalogVersionModel, CourseTopicModel, ExerciseAttemptModel, ExerciseQuestionModel,
     ExerciseSessionModel, KnowledgePointModel, LearningEvidenceModel, TeachingBlueprintModel,

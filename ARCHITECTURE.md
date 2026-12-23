@@ -1,0 +1,79 @@
+# MathNova 后端架构
+
+[项目启动](README.md) · [文件职责索引](server/README.md)
+
+## 五个目录分别负责什么
+
+| 目录 | 负责 | 代表性入口 |
+| --- | --- | --- |
+| interfaces | 解析 CLI、HTTP 和 WebSocket 输入，装配应用和请求依赖 | [应用工厂](server/interfaces/http/app.py) |
+| application | 协调一次请求涉及的会话、事件、任务和持久化 | [网关服务](server/application/gateway/service.py) |
+| modules | 实现账号、教学、教材、记忆、存储、额度等业务规则 | [教学上下文](server/modules/learning/context.py) |
+| runtime | 执行智能体工作流，装配模型、提示词和工具 | [工作流](server/runtime/agents/graph.py) |
+| infrastructure | 提供数据库、Redis、配置、日志和网络适配 | [配置入口](server/infrastructure/config/settings.py) |
+
+## 消息从哪里经过
+
+```mermaid
+flowchart TD
+    Input[HTTP 或 WebSocket] --> Session[验证会话与权限]
+    Session --> Gateway[BackendGateway]
+    Gateway --> Dispatch{轮次分派}
+    Dispatch --> Local[进程内执行]
+    Dispatch --> Redis[Redis 独立工作进程]
+    Local --> Graph[LangGraph]
+    Redis --> Graph
+    Graph --> Coordinator[主智能体]
+    Coordinator --> Model[提示词与模型调用]
+    Coordinator --> Tools[教学工具或子智能体]
+    Tools --> Coordinator
+    Model --> Events[轮次事件与记录]
+    Events --> Gateway
+    Gateway --> Client[客户端接收或回放]
+```
+
+1. [应用生命周期](server/interfaces/http/lifespan.py)负责创建网关并管理后台任务。HTTP 路由按业务注册，静态页面最后挂载。
+2. [轮次执行器](server/application/turns/execution.py)处理执行状态、取消和事件。独立进程通过 Redis 消费轮次，子智能体则负责一次对话内的受派任务。
+3. [主智能体节点](server/runtime/agents/coordinator/node.py)根据当前教学模式、历史和授权工具组织调用。[模板注册表](server/runtime/prompts/registry.py)读取配置指定的提示词版本。默认使用 Coordinator 1.5、Worker 1.3、教学策略 1.2。
+4. 教材搜索从 [工具入口](server/runtime/tools/learning/document_search.py)进入检索服务。知识图谱从 [业务服务](server/modules/knowledge_graph/service.py)调用本地课程图谱。主会话和子智能体分别保存对话记录。
+
+## 账号与事务
+
+注册请求通过 `POST /api/v1/auth/register` 提交 `username`、`password` 和选填的 `display_name`。确认密码由页面校验。认证服务复用用户创建逻辑，在单个事务内创建个人空间、成员关系和默认角色。用户名唯一索引处理并发冲突，重复注册返回 409。个人空间标识超过列宽时使用用户 UUID。
+
+登录通过 `POST /api/v1/auth/login` 按用户名查找账号并验证状态和密码。成功后签发会话 Cookie，写操作沿用同源及 CSRF 校验。历史邮箱字段和审计表仅用于旧记录兼容和注销清理。
+
+## 数据和配置边界
+
+- MySQL 保存用户、角色、工作空间、对话和额度等主数据。主库由根目录 Alembic 迁移管理。
+- 教材 PostgreSQL 连接和迁移由 [教材数据库模块](server/infrastructure/database/postgres/documents.py) 管理。文件对象由 [对象存储](server/modules/documents/object_store.py) 管理。
+- [路径定义](server/infrastructure/config/paths.py)定位根目录。运行配置读取 `configs/agent_config.yaml` 和本地开发者覆盖文件。提示词模板和课标数据随各自的包定位。
+
+## 新代码放在哪里
+
+同一业务的规则、校验结构和查询放进对应模块，按需使用 `service.py`、`schemas.py`、`repository.py` 和 `errors.py`。HTTP 入口放在 `interfaces/http/routes/`，调用业务服务。跨模块的执行流程归入 `application/`。新增 AI 工具按功能归入 `runtime/tools/`，在工具注册表中声明，再设置对应使用权限。更新模块时同步维护文件索引和相关测试。
+
+## 教学模式
+
+当前教学模式仅支持讲解和引导。普通出题、复习、批改和错因分析通过对话完成。历史练习和复习会话读取时转换为讲解模式，专属评分状态及蓝图表留作历史数据。
+
+## 个性化教学与跨会话记忆
+
+### 回答前
+
+Gateway 使用开发者指定的默认模型档案。HTTP 与 WebSocket 的学生消息不接受模型和思考开关。学段、年级、教材、已学内容和教学偏好按内部用户 ID 读取。学习记忆还必须匹配当前工作区。页面选择的 `explain` 或 `socratic` 决定本轮教学规则。当前请求优先于历史习惯，明确要求高于推断，匹配的模式与难度条件可覆盖通用默认值。年级只随本人陈述更新。
+
+[上下文组装](server/modules/personalization/injection.py)读取学生档案、偏好和近期掌握证据。自由文本记忆存在时，门控结合本轮问题和最近两次学习输入生成检索语句。失败时仅对明确引用历史的请求尝试召回。向量服务故障时，档案和偏好仍可用。检索使用百炼 `text-embedding-v4` 的 1024 维向量，按学生与工作区在 PostgreSQL 做余弦检索。默认从相似度至少 0.42 的 20 个候选中选 3 条。
+
+设 S 为余弦相似度，I 为重要性，R 为 exp(-0.01 × 距确认天数)，F 为 min(召回次数 / 10, 1)。排序分为 0.5S + 0.2I + 0.2R + 0.1F。返回前再次核对 MySQL 版本和有效状态。Coordinator 在当前轮上下文中加入临时系统消息，保留现有知识图谱、进度和引导状态。上下文裁剪后仍被注入的记忆按轮次和文档主键去重计数。访问不会刷新确认日期。
+
+### 回答后
+
+1. 成功学习轮次和提取任务同事务提交。未完成、取消、情绪陪伴和安全分流不提取。任务只引用原始轮次，清除附件标记后读取学生文本和公开回答。后台调用不会延迟教学回答。后续轮次读取已提交的结果。
+2. Gateway 和独立 Worker 从 MySQL 领取有期限的租约，同一学生按任务顺序应用学习轮次。Redis 协调每小时的维护扫描。进程重启可重新领取过期任务，原持有者不能提交。默认最多尝试 4 次，失败后保留任务类型、状态与错误类别。
+3. 规则筛选后由全局 `qwen3.8-flash` 提取最多五项候选。只有学生原文中的连续引句能作为证据。画像与教学偏好按字段和条件去重。明确要求可立即更新。推断要求最近十轮至少三轮同向证据，置信度不低于 0.8。临时要求不持久化。
+4. 相同文本直接合并，语义合并默认检查相似度至少 0.78 的三条旧记忆。模型只能建议操作，服务端限定可更新的 ID。MySQL 保存正文和版本，独立任务同步向量，陈旧向量无法参与回答。旧版记忆原文保留，历史画像和偏好只有能与本人学习轮次逐字核对才迁入。旧索引不会再次整段注入。
+5. 过期目标退出有效集合，较新的知识掌握证据可抑制已解决的困难。每个学生跨工作区合计默认保留 200 条活跃文本记忆，超出后按 0.6I + 0.3R + 0.1F 淘汰。累计 20 条待归纳记录或满七天时，从至少五条同类材料中提炼至多三项洞察。来源失效时连带停用关联洞察。反思不会改写明确事实。
+6. 学生可以在对话中更正或要求遗忘。遗忘使相关档案或学习记忆退出有效集合，原会话记录独立保留。注销通过 MySQL 事务清理档案、证据、任务和记忆，沿用账号清理队列删除 PostgreSQL 向量。跨库清理在提交后重试，按账号加锁防止重新写入。
+
+[配置文件](configs/agent_config.yaml)的 `personalization` 节管理阈值与输出预算。`utility-flash` 与 `conversation-summary` 共用全局辅助模型，关闭思考与联网。增量摘要预算 512，提取 2048，召回门控 256。主模型和 Worker 不跟随辅助模型切换。

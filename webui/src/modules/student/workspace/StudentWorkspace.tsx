@@ -249,7 +249,6 @@ function StudentView({ workspace }: { workspace: ReturnType<typeof useStudentWor
 
   return <div className={["app-shell", "student-app-shell", sidebarCollapsed ? "sidebar-is-collapsed" : "sidebar-is-expanded", toolDockOpen && toolDockExpanded && "tool-dock-expanded"].filter(Boolean).join(" ")}>
     {toolError && <div role="alert" className="error-card">{toolError}</div>}
-    {workspace.settingsError && <div className="error-card settings-save-error" role="alert">{workspace.settingsError}</div>}
     <LearningConfigNotice
       requestError={workspace.requestError}
       onClose={workspace.clearRequestError}

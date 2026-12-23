@@ -9,9 +9,9 @@ from typing import Any
 
 from dotenv import dotenv_values
 
-from configs.settings import BASE_DIR
-from server.quota.bootstrap import install_builtin_pricing_catalog
-from server.quota.builtin_pricing import (
+from server.infrastructure.config.settings import BASE_DIR
+from server.modules.quota.bootstrap import install_builtin_pricing_catalog
+from server.modules.quota.builtin_pricing import (
     BUILTIN_PRICING_RULES,
     CREDITS_MICRO_PER_CNY,
     EFFECTIVE_FROM,

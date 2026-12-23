@@ -11,9 +11,9 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from dotenv import load_dotenv
 
-from server.infrastructure.mysql.base import Base
-from server.infrastructure.mysql import models  # noqa: F401
-from server.quota import models as quota_models  # noqa: F401
+from server.infrastructure.database.mysql.base import Base
+from server.infrastructure.database.mysql import models  # noqa: F401
+from server.modules.quota import models as quota_models  # noqa: F401
 
 
 config = context.config

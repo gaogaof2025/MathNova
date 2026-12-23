@@ -1,1 +1,0 @@
-"""Versioned API application modules."""

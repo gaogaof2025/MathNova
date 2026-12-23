@@ -6,7 +6,7 @@ import json
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from langchain_core.messages import ToolMessage
-from server.agent.compression.tool_persistence import PersistingToolNode
+from server.runtime.context.compression.tool_persistence import PersistingToolNode
 
 # We'll create a dummy tool function
 def dummy_tool(query: str):

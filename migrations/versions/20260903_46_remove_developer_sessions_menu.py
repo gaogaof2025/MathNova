@@ -3,7 +3,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-from server.rbac.catalog import menu_id
+from server.modules.permissions.catalog import menu_id
 
 
 revision = "20260903_46_remove_dev_sessions"

@@ -6,11 +6,15 @@ import time
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
-from server.web.auth import SameOriginSessionAuth
-from server.web.database_auth import DatabaseSessionAuth
-from configs.settings import auth_session_ttl_s, auth_env_int
+from server.modules.auth.sessions import SameOriginSessionAuth
+from server.modules.auth.service import DatabaseSessionAuth
+from server.infrastructure.config import settings as config
+from server.infrastructure.config.settings import auth_session_ttl_s
 
 
+# These cases exercise process variables in isolation from local .env settings.
+@patch.object(config, "settings", object())
+@patch.object(config, "_AUTH_DOTENV", {})
 def test_auth_session_ttl_s_function():
     """Test the unified auth_session_ttl_s function with fallback logic."""
     print("Testing auth_session_ttl_s function...")
@@ -28,12 +32,14 @@ def test_auth_session_ttl_s_function():
         print("✅ Uses NLP_AGENT_AUTH_SESSION_TTL_S when available")
 
     # Test 3: Should fall back to NLP_AGENT_COOKIE_TTL_S when AUTH_SESSION_TTL_S is not set
-    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "1800"}):
+    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "1800"}, clear=True):
         result = auth_session_ttl_s(3600)
         assert result == 1800, f"Expected 1800, got {result}"
         print("✅ Falls back to NLP_AGENT_COOKIE_TTL_S when primary is not set")
 
 
+@patch.object(config, "settings", object())
+@patch.object(config, "_AUTH_DOTENV", {})
 def test_database_session_auth_config():
     """Test DatabaseSessionAuth uses the unified config."""
     print("\nTesting DatabaseSessionAuth configuration...")
@@ -45,12 +51,14 @@ def test_database_session_auth_config():
         print("✅ DatabaseSessionAuth uses NLP_AGENT_AUTH_SESSION_TTL_S")
 
     # Test fallback to cookie_ttl_s
-    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "1800"}):
+    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "1800"}, clear=True):
         auth = DatabaseSessionAuth.from_config({})
         assert auth.ttl_s == 1800, f"Expected 1800, got {auth.ttl_s}"
         print("✅ DatabaseSessionAuth falls back to NLP_AGENT_COOKIE_TTL_S")
 
 
+@patch.object(config, "settings", object())
+@patch.object(config, "_AUTH_DOTENV", {})
 def test_same_origin_session_auth_config():
     """Test SameOriginSessionAuth uses the unified config."""
     print("\nTesting SameOriginSessionAuth configuration...")
@@ -62,7 +70,7 @@ def test_same_origin_session_auth_config():
         print("✅ SameOriginSessionAuth uses NLP_AGENT_AUTH_SESSION_TTL_S")
 
     # Test fallback to cookie_ttl_s
-    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "5400"}):
+    with patch.dict(os.environ, {"NLP_AGENT_COOKIE_TTL_S": "5400"}, clear=True):
         auth = SameOriginSessionAuth.from_config({})
         assert auth.ttl_s == 5400, f"Expected 5400, got {auth.ttl_s}"
         print("✅ SameOriginSessionAuth falls back to NLP_AGENT_COOKIE_TTL_S")

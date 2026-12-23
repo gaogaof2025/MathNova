@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import context, op
 from sqlalchemy.dialects.mysql import DATETIME
 
-from server.quota.models import QuotaCreditScopeLockModel
+from server.modules.quota.models import QuotaCreditScopeLockModel
 
 
 revision = "20260830_43_quota_scope_lock"

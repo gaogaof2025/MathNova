@@ -20,7 +20,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from server.infrastructure.mysql import DatabaseConfig, create_engine
+from server.infrastructure.database.mysql import DatabaseConfig, create_engine
 
 
 SOURCE_TABLES = ("gateway_teaching_catalogs", "gateway_turns", "gateway_events")

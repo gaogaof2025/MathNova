@@ -5,7 +5,7 @@ Revises: 20260801_09
 """
 from alembic import op
 
-from server.infrastructure.mysql.models import GuidedSessionModel, UserPreferenceModel
+from server.infrastructure.database.mysql.models import GuidedSessionModel, UserPreferenceModel
 
 revision = "20260802_10"
 down_revision = "20260801_09"

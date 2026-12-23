@@ -187,7 +187,7 @@ describe("student stream rendering", () => {
     fireEvent.change(input, { target: { value: "我该怎么理解注意力机制？" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(stream.lastLearningMode()).toBe("socratic"));
-    expect(stream.lastModelProfile()).toBe("deepseek");
+    expect(stream.lastModelProfile()).toBe("");
   });
 
   it("creates the deferred session when the first action is an image paste", async () => {

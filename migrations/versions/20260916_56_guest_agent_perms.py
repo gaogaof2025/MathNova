@@ -7,8 +7,8 @@ import json
 from alembic import context, op
 import sqlalchemy as sa
 
-from core.rbac import Permission
-from server.rbac.catalog import permission_id, permission_row, permission_scope, role_id
+from server.modules.permissions.authorization import Permission
+from server.modules.permissions.catalog import permission_id, permission_row, permission_scope, role_id
 
 
 revision = "20260916_56_guest_agent_perms"

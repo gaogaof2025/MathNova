@@ -1,6 +1,6 @@
 from alembic import op
 
-from server.quota.models import QuotaConcurrencyLockModel
+from server.modules.quota.models import QuotaConcurrencyLockModel
 
 
 revision = "20260830_39_quota_phase2_closure"

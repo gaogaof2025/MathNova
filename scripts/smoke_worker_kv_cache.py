@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from utils.tokens import rough_estimation_for_messages
+from server.runtime.context.tokens import rough_estimation_for_messages
 
 
 def _verify_cache_sequence(
@@ -42,7 +42,7 @@ def _verify_cache_sequence(
 
 
 def _attribution() -> Any:
-    from core.model_runtime.usage import UsageAttributionContext
+    from server.runtime.models.usage import UsageAttributionContext
 
     suffix = uuid4().hex
     return UsageAttributionContext(
@@ -83,13 +83,13 @@ def _measured_usage(
 
 
 async def _run(wait_s: float) -> dict[str, Any]:
-    from core.model_runtime.factory import ModelFactory
-    from core.model_runtime.reporters import (
+    from server.runtime.models.factory import ModelFactory
+    from server.runtime.models.reporters import (
         InMemoryModelUsageReporter,
         ModelUsageReporterSlot,
     )
-    from core.model_runtime.usage import bind_usage_attribution
-    from server.tools.worker_tool import _build_worker_initial_messages
+    from server.runtime.models.usage import bind_usage_attribution
+    from server.runtime.tools.control.worker import _build_worker_initial_messages
 
     reporter = InMemoryModelUsageReporter()
     factory = ModelFactory.from_settings()

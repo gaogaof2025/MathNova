@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from server.quota.models import PricingRuleModel, UsageEventModel
+from server.modules.quota.models import PricingRuleModel, UsageEventModel
 
 
 revision = "20260829_37_quota_usage_phase1"

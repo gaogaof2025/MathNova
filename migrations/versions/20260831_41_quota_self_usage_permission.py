@@ -9,8 +9,8 @@ does not update their persisted role projections.
 from alembic import context, op
 import sqlalchemy as sa
 
-from core.rbac import Permission
-from server.rbac.catalog import ROLE_NAMES, permission_id, permission_row, permission_scope, role_id
+from server.modules.permissions.authorization import Permission
+from server.modules.permissions.catalog import ROLE_NAMES, permission_id, permission_row, permission_scope, role_id
 
 
 revision = "20260831_41_quota_self_usage"

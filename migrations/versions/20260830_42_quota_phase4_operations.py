@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import context, op
 from sqlalchemy.dialects.mysql import DATETIME
 
-from server.quota.models import (
+from server.modules.quota.models import (
     QuotaAlertModel,
     QuotaCreditOperationModel,
     QuotaDailyRollupModel,

@@ -2,7 +2,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 
 import { api } from "@/platform/http/api";
 import { StudentSocket } from "@/platform/realtime/client";
-import type { ChatAttachment, ChatMessage, LearningPreferences, RealtimeRequestError, SessionLearningMeta, UserSettings } from "@/shared/types";
+import type { ChatAttachment, ChatMessage, LearningPreferences, RealtimeRequestError, SessionLearningMeta } from "@/shared/types";
 import { createUuid } from "@/shared/utils/uuid";
 
 const CANCEL_FALLBACK_SETTLE_MS = 2_000;
@@ -14,7 +14,6 @@ interface TurnSenderOptions {
   inFlightTurnIds: MutableRefObject<Set<string>>;
   cancelledTurnIds: MutableRefObject<Set<string>>;
   preferencesRef: MutableRefObject<LearningPreferences>;
-  settings: UserSettings;
   messages: ChatMessage[];
   createBackendSession: () => Promise<string | null>;
   updateSessionMeta: (sessionId: string, patch: Partial<SessionLearningMeta>) => void;
@@ -29,7 +28,6 @@ export function useTurnSender({
   inFlightTurnIds,
   cancelledTurnIds,
   preferencesRef,
-  settings,
   messages,
   createBackendSession,
   updateSessionMeta,
@@ -81,11 +79,9 @@ export function useTurnSender({
       content.trim(),
       requestId,
       preferences.context,
-      settings.model_profile,
       attachments?.map((attachment) => ({ file_name: attachment.fileName })),
-      settings.show_reasoning,
     );
-  }, [activeSessionRef, createBackendSession, inFlightTurnIds, pendingRequests, preferencesRef, setMessages, setRequestError, settings.model_profile, settings.show_reasoning, socketRef, updateSessionMeta]);
+  }, [activeSessionRef, createBackendSession, inFlightTurnIds, pendingRequests, preferencesRef, setMessages, setRequestError, socketRef, updateSessionMeta]);
 
   const sendWhileRunning = useCallback((content: string) => {
     const sessionId = activeSessionRef.current;

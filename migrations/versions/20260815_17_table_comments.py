@@ -7,7 +7,7 @@ Create Date: 2026-08-15 00:00:00
 
 from alembic import context, op
 
-from server.infrastructure.mysql.table_comments import (
+from server.infrastructure.database.mysql.table_comments import (
     SYSTEM_TABLE_COMMENTS,
     TABLE_COMMENTS,
 )

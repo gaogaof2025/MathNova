@@ -4,7 +4,7 @@ Revision ID: 20260801_05
 Revises: 20260801_04
 """
 from alembic import op
-from server.infrastructure.mysql.models import GatewayCompatModel
+from server.infrastructure.database.mysql.models import GatewayCompatModel
 
 revision = "20260801_05"
 down_revision = "20260801_04"

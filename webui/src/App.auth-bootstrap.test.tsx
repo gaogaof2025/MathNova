@@ -13,8 +13,6 @@ const harness = vi.hoisted(() => {
         catalog: {
           workspace_id: "default",
           topics: [{ id: "transformer", name: "Transformer", description: "学习自注意力机制", status: "enabled", knowledge_points: [{ id: "attention", name: "自注意力机制", status: "enabled", sort_order: 1 }] }],
-          exercise_blueprints: [],
-          review_blueprints: [],
           guided_blueprints: [],
         },
       };
@@ -48,7 +46,7 @@ describe("student authentication bootstrap", () => {
     expect(harness.getLearningCatalog).not.toHaveBeenCalled();
     await act(async () => { harness.releaseAuth(); });
 
-    await screen.findByText("MathNova");
+    await screen.findByRole("heading", { name: "MathNova", level: 1 });
     await waitFor(() => expect(harness.getLearningCatalog).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "打开工具侧栏" }));

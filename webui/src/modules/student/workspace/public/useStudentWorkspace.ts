@@ -4,7 +4,7 @@ import { api } from "@/platform/http/api";
 import { useOptionalAuth } from "@/platform/auth/AuthContext";
 import { StudentSocket } from "@/platform/realtime/client";
 import { clearImportedFiles } from "../../components/importedFiles";
-import type { AuthSession, ChatMessage, RealtimeRequestError, RuntimeModelProfile } from "@/shared/types";
+import type { AuthSession, ChatMessage, RealtimeRequestError } from "@/shared/types";
 
 import { useWorkspaceBootstrap } from "../internal/bootstrap";
 import { usePreferencesController } from "../internal/preferences-controller";
@@ -26,7 +26,7 @@ export function useStudentWorkspace() {
     renameCategory,
     deleteCategory,
   } = usePreferencesController();
-  const { settings, settingsError, initializeSettings, patchSettings } = useSettingsController();
+  const { settings, initializeSettings, patchSettings } = useSettingsController();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [requestError, setRequestError] = useState<RealtimeRequestError | null>(null);
@@ -62,7 +62,6 @@ export function useStudentWorkspace() {
     onRequestError: handleRequestError,
     onActiveSessionChange: handleActiveSessionChange,
   });
-  const [modelProfiles, setModelProfiles] = useState<Record<string, RuntimeModelProfile>>({});
   const [emotionalSupportEnabled, setEmotionalSupportEnabled] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [bootStatus, setBootStatus] = useState<"loading" | "ready" | "unauthenticated" | "error">("loading");
@@ -135,7 +134,6 @@ export function useStudentWorkspace() {
     initialSession: globalAuth?.user ?? undefined,
     loadSessions,
     initializeSettings,
-    setModelProfiles,
     setEmotionalSupportEnabled,
     setWorkspaceId,
     setAuthSession,
@@ -181,7 +179,6 @@ export function useStudentWorkspace() {
     inFlightTurnIds,
     cancelledTurnIds,
     preferencesRef,
-    settings,
     messages,
     createBackendSession,
     updateSessionMeta,
@@ -224,7 +221,6 @@ const authenticate = useCallback(async (username: string, password: string) => {
       setSessions([]);
       setActiveSessionId(null);
       setMessages([]);
-      setModelProfiles({});
       setBootStatus("unauthenticated");
       // Redirect to login page
       window.location.href = "/";
@@ -242,8 +238,6 @@ const authenticate = useCallback(async (username: string, password: string) => {
     preferences,
     activeMeta,
     settings,
-    modelProfiles,
-    settingsError,
     bootStatus,
     error,
     requestError,

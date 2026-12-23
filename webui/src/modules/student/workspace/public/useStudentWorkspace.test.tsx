@@ -106,106 +106,16 @@ describe("useStudentWorkspace settings", () => {
     renameSessionMock.mockClear();
   });
 
-  it("rolls back optimistic settings and exposes a visible error on network failure", async () => {
-    vi.mocked(api.updateSettings).mockRejectedValueOnce(new Error("offline"));
+  it("ignores saved model and appearance and keeps changes on this page", async () => {
+    getSettingsMock.mockResolvedValue({ preferences: { settings: { theme: "dark", model_profile: "qwen" } }, runtime });
     const { result } = renderHook(() => useStudentWorkspace());
     await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    await act(async () => { await result.current.patchSettings({ theme: "dark" }); });
-
-    expect(result.current.settings.theme).toBe("system");
-    expect(result.current.settingsError).toContain("offline");
-  });
-
-  it("rolls consecutive failed writes back to the last confirmed settings", async () => {
-    vi.mocked(api.updateSettings)
-      .mockRejectedValueOnce(new Error("first failed"))
-      .mockRejectedValueOnce(new Error("second failed"));
-    const { result } = renderHook(() => useStudentWorkspace());
-    await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    await act(async () => {
-      await Promise.all([
-        result.current.patchSettings({ theme: "dark" }),
-        result.current.patchSettings({ locale: "en-US" }),
-      ]);
-    });
-
-    expect(result.current.settings.theme).toBe("system");
-    expect(result.current.settings.locale).toBe("zh-CN");
-    expect(result.current.settingsError).toContain("second failed");
-  });
-
-  it("preserves confirmed defaults when the backend returns only the changed settings", async () => {
-    getSettingsMock.mockResolvedValue({
-      preferences: {
-        settings: {
-          theme: "system",
-          content_font_size: "large",
-          reduce_motion: true,
-          show_reasoning: false,
-          stream_render_interval_ms: 80,
-          model_profile: "qwen",
-        },
-      },
-      runtime,
-    });
-    vi.mocked(api.updateSettings).mockResolvedValueOnce({ settings: { theme: "dark" } });
-    const { result } = renderHook(() => useStudentWorkspace());
-    await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    await act(async () => { await result.current.patchSettings({ theme: "dark" }); });
-
-    expect(result.current.settings).toMatchObject({
-      theme: "dark",
-      content_font_size: "large",
-      reduce_motion: true,
-      show_reasoning: false,
-      stream_render_interval_ms: 80,
-      model_profile: "qwen",
-    });
-  });
-
-  it("clears an earlier failure after a later queued setting is saved", async () => {
-    vi.mocked(api.updateSettings)
-      .mockRejectedValueOnce(new Error("first failed"))
-      .mockResolvedValueOnce({ settings: {
-        theme: "light", locale: "zh-CN", content_font_size: "medium", reduce_motion: false, show_reasoning: true,
-        stream_render_interval_ms: 30, model_profile: "deepseek", default_workspace_id: "default",
-      } });
-    const { result } = renderHook(() => useStudentWorkspace());
-    await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    await act(async () => {
-      await Promise.all([
-        result.current.patchSettings({ theme: "dark" }),
-        result.current.patchSettings({ theme: "light" }),
-      ]);
-    });
-
     expect(result.current.settings.theme).toBe("light");
-    expect(result.current.settingsError).toBe("");
-  });
-
-  it("loads backend model profiles and prefers the saved profile over the runtime default", async () => {
-    getSettingsMock.mockResolvedValue({
-      preferences: { settings: { theme: "system", model_profile: "qwen" } },
-      runtime,
-    });
-    const { result } = renderHook(() => useStudentWorkspace());
-
-    await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    expect(result.current.settings.model_profile).toBe("qwen");
-    expect(result.current.modelProfiles.qwen.label).toBe("Qwen");
-  });
-
-  it("uses the runtime default model when the user has not saved one", async () => {
-    const { result } = renderHook(() => useStudentWorkspace());
-
-    await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
-
-    expect(result.current.settings.model_profile).toBe("deepseek");
+    expect(result.current.settings).not.toHaveProperty("model_profile");
+    expect(result.current).not.toHaveProperty("modelProfiles");
+    act(() => result.current.patchSettings({ theme: "dark" }));
+    expect(result.current.settings.theme).toBe("dark");
+    expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
   it("tracks operating-system theme changes while using system mode", async () => {
@@ -213,6 +123,7 @@ describe("useStudentWorkspace settings", () => {
     await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
     expect(document.documentElement).not.toHaveClass("dark");
 
+    act(() => result.current.patchSettings({ theme: "system" }));
     dark = true;
     act(() => onChange?.());
 
@@ -236,6 +147,7 @@ describe("useStudentWorkspace settings", () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => <AuthProvider>{children}</AuthProvider>;
     const { result } = renderHook(() => useStudentWorkspace(), { wrapper });
     await waitFor(() => expect(result.current.bootStatus).toBe("ready"));
+    act(() => result.current.patchSettings({ theme: "dark" }));
     expect(result.current.settings.theme).toBe("dark");
     expect(document.documentElement).toHaveClass("dark");
 
@@ -548,7 +460,7 @@ describe("useStudentWorkspace settings", () => {
     expect(result.current.messages.some((message) => message.role === "user")).toBe(true);
   });
 
-  it("sends the reasoning preference with each new chat turn", async () => {
+  it("leaves model and reasoning control to the server", async () => {
     getSettingsMock.mockResolvedValue({
       preferences: { settings: { show_reasoning: false } },
       runtime,
@@ -559,7 +471,7 @@ describe("useStudentWorkspace settings", () => {
 
     await act(async () => { await result.current.send("解释 Transformer"); });
 
-    expect(sendChatMock.mock.calls[0][6]).toBe(false);
+    expect(sendChatMock.mock.calls[0]).toHaveLength(5);
   });
 
   it("snapshots the selected teaching mode on each send within the same chat", async () => {

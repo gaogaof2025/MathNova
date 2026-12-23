@@ -2,7 +2,7 @@ import time
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from server.agent.compression.micro_compact import (
+from server.runtime.context.compression.micro_compact import (
     MC_CLEARED_PLACEHOLDER,
     get_compactable_tool_names,
     micro_compact_if_needed,

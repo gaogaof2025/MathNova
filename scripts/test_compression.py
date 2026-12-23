@@ -5,14 +5,14 @@ import asyncio
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-from server.agent.session_storage import (
+from server.modules.sessions.transcripts import (
     global_session_storage, 
     record_transcript, 
     load_transcript_file,
     get_session_transcript_path,
 )
-from server.agent.compression.session_compression import MAX_CONTEXT_TOKENS
-from utils.tokens import token_count_with_estimation
+from server.runtime.context.compression.session_compression import MAX_CONTEXT_TOKENS
+from server.runtime.context.tokens import token_count_with_estimation
 
 async def main():
     print("=" * 60)

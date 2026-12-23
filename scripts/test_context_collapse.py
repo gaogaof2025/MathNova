@@ -9,7 +9,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import uuid
 import asyncio
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-from server.agent.compression.context_collapse import (
+from server.runtime.context.compression.context_collapse import (
     CollapseStore,
     apply_collapses_if_needed,
     COMMIT_THRESHOLD,
@@ -18,7 +18,7 @@ from server.agent.compression.context_collapse import (
 )
 
 # Mock LLM for summary generation to avoid actual API calls
-import server.agent.compression.context_collapse as cc_module
+import server.runtime.context.compression.context_collapse as cc_module
 async def mock_generate_summary(msgs):
     return "This is a mock summary of the span."
 

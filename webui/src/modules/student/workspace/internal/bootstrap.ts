@@ -1,7 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from "react";
 
 import { ApiError, api, ensureAuth } from "@/platform/http/api";
-import type { AuthSession, RuntimeModelProfile, UserSettings } from "@/shared/types";
+import type { AuthSession, UserSettings } from "@/shared/types";
 import { resolveWorkspaceId } from "@/shared/utils/workspace";
 
 import { DEFAULT_SETTINGS } from "./constants";
@@ -12,7 +12,6 @@ interface BootstrapOptions {
   initialSession?: AuthSession;
   loadSessions: () => Promise<unknown>;
   initializeSettings: (settings: UserSettings) => void;
-  setModelProfiles: Dispatch<SetStateAction<Record<string, RuntimeModelProfile>>>;
   setEmotionalSupportEnabled: Dispatch<SetStateAction<boolean>>;
   setWorkspaceId: Dispatch<SetStateAction<string>>;
   setAuthSession: Dispatch<SetStateAction<AuthSession | null>>;
@@ -26,7 +25,6 @@ export function useWorkspaceBootstrap({
   initialSession,
   loadSessions,
   initializeSettings,
-  setModelProfiles,
   setEmotionalSupportEnabled,
   setWorkspaceId,
   setAuthSession,
@@ -49,11 +47,9 @@ export function useWorkspaceBootstrap({
         if (cancelled) return;
         const loadedSettings = {
           ...DEFAULT_SETTINGS,
-          model_profile: settingsResponse.runtime.default_model_profile,
-          ...(settingsResponse.preferences.settings ?? {}),
+          default_workspace_id: settingsResponse.preferences.settings?.default_workspace_id,
         };
         initializeSettings(loadedSettings);
-        setModelProfiles(settingsResponse.runtime.model_profiles);
         setEmotionalSupportEnabled(settingsResponse.runtime.emotional_support_enabled === true);
         setWorkspaceId(resolveWorkspaceId(auth, loadedSettings));
         setAuthSession(auth);
@@ -69,5 +65,5 @@ export function useWorkspaceBootstrap({
       }
     })();
     return () => { cancelled = true; };
-  }, [authProviderPresent, authRevision, initialSession, initializeSettings, loadSessions, setAuthSession, setBootStatus, setEmotionalSupportEnabled, setError, setModelProfiles, setWorkspaceId]);
+  }, [authProviderPresent, authRevision, initialSession, initializeSettings, loadSessions, setAuthSession, setBootStatus, setEmotionalSupportEnabled, setError, setWorkspaceId]);
 }

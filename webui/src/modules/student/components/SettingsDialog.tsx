@@ -49,7 +49,7 @@ export function SettingsDialog({ open, settings, onClose, onChange }: {
           <header>
             <div>
               <strong>{sections[section].label}</strong>
-              <p>修改会立即保存，并在下次打开时恢复。</p>
+              <p>显示调整仅在当前页面生效。</p>
             </div>
             <button className="icon-button" type="button" aria-label="关闭设置" onClick={onClose}><X size={19} /></button>
           </header>
@@ -85,10 +85,10 @@ export function SettingsDialog({ open, settings, onClose, onChange }: {
               </>
             ) : (
               <>
-                <SettingGroup title="回答呈现" description="控制模型是否进行额外思考，以及实时回答的呈现方式。">
+                <SettingGroup title="回答呈现" description="控制思考过程和实时回答的呈现方式。">
                   <ToggleRow
-                    title="启用思考过程"
-                    detail="开启后模型会进行更充分推理并显示推理流；关闭后从下一条消息起直接生成教学回答，响应更快。"
+                    title="显示思考过程"
+                    detail="仅在模型返回思考内容时展示。"
                     checked={settings.show_reasoning}
                     onChange={(checked) => onChange({ show_reasoning: checked })}
                   />

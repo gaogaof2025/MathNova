@@ -74,7 +74,7 @@ export function deriveTitle(input: string): string {
 export function encodeLearningPrompt(content: string, context: LearningContext): string {
   const meta = JSON.stringify(context).replace(/-->/g, "--\\>");
   const level = { beginner: "入门", intermediate: "进阶", advanced: "深入" }[context.level];
-  const mode = { explain: "讲解", socratic: "苏格拉底式引导", practice: "练习", review: "复习" }[context.mode];
+  const mode = { explain: "讲解", socratic: "苏格拉底式引导" }[context.mode];
   const topic = context.topic_name || "未选择";
   return `<!-- nlp-learning-context:${meta} -->\n[学习设置：主题=${topic}；难度=${level}；教学方式=${mode}]\n${content.trim()}`;
 }

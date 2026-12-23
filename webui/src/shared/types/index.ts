@@ -107,10 +107,8 @@ export type BlueprintStatus = "draft" | AvailabilityStatus;
 export interface KnowledgePoint { id: string; name: string; markdown: string; status: AvailabilityStatus; sort_order: number; question_types?: string[] }
 export interface CourseTopic { id: string; name: string; description: string; status: AvailabilityStatus; knowledge_points: KnowledgePoint[] }
 export interface RubricPoint { id?: string; criterion: string; weight: number }
-export interface ExerciseBlueprint { id: string; name: string; topic_id: string; knowledge_point_id: string; instructions: string; question_type: string; status: BlueprintStatus; rubric: RubricPoint[] }
-export interface ReviewBlueprint { id: string; name: string; topic_id: string; knowledge_point_id: string; instructions: string; exercise_blueprint_id: string | null; status: BlueprintStatus; question_type: string; rubric: RubricPoint[] }
 export interface GuidedBlueprint { id: string; name: string; topic_id: string; knowledge_point_id: string; guidance: string; status: BlueprintStatus }
-export interface LearningCatalog { workspace_id: string; topics: CourseTopic[]; exercise_blueprints: ExerciseBlueprint[]; review_blueprints: ReviewBlueprint[]; guided_blueprints: GuidedBlueprint[] }
+export interface LearningCatalog { workspace_id: string; topics: CourseTopic[]; guided_blueprints: GuidedBlueprint[] }
 export interface SessionSummary {
   session_id: string;
   user_id: string;
@@ -143,7 +141,6 @@ export interface TurnRecord {
   completed_at: string | null;
   learning_context?: LearningContext | null;
   learning_progress?: Record<string, unknown> | null;
-  exercise_state?: Record<string, unknown> | null;
   learning_report_eligible?: boolean;
 }
 
@@ -168,7 +165,7 @@ export interface LearningContext {
   topic_id: string | null;
   topic_name: string;
   level: "beginner" | "intermediate" | "advanced";
-  mode: "explain" | "socratic" | "practice" | "review";
+  mode: "explain" | "socratic";
 }
 
 export interface ActivityItem {
@@ -238,7 +235,6 @@ export interface UserSettings {
   reduce_motion: boolean;
   show_reasoning: boolean;
   stream_render_interval_ms: number;
-  model_profile: string;
   default_workspace_id?: string;
 }
 

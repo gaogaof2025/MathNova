@@ -1,0 +1,1111 @@
+"""Lifecycle-owning Backend Gateway Core; HTTP frameworks adapt to this class."""
+
+from __future__ import annotations
+
+from server.infrastructure.config.paths import PROJECT_ROOT
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import uuid
+from collections import defaultdict
+from dataclasses import replace
+from functools import partial
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from server.modules.permissions.identity import AccessDeniedError, AuthenticatedPrincipal
+from server.modules.permissions.authorization import (
+    Permission,
+    ResourceRef,
+    authorization_service,
+    required_permission_for_high_risk_tool,
+)
+from server.modules.sessions.context import SessionContext
+from server.modules.learning.context import LearningContext, TeachingMaterials, default_progress
+from server.application.gateway.contracts import (
+    EmotionalSafetyNotice,
+    GatewayEvent,
+    GatewayEventType,
+    GatewayHealth,
+    GatewayNotStartedError,
+    InjectMessageRequest,
+    ResourceNotFoundError,
+    SubmitTurnRequest,
+    TeachingConfigurationError,
+    TurnAccepted,
+    TurnConflictError,
+    TurnRecord,
+    TurnStatus,
+)
+from server.application.gateway.dispatch import (
+    ExecutionAuthorizationContext,
+    InProcessTurnDispatcher,
+    TurnDispatcher,
+    TurnTask,
+)
+from server.application.gateway.engine import AgentEngine, LangGraphAgentEngine
+from server.application.gateway.events import GatewayEventBroker, GatewayEventSubscription
+from server.application.gateway.repository import GatewayRepository
+from server.application.gateway.mysql_repository import MySQLGatewayRepository
+from server.application.turns.outbox_dispatcher import OutboxTurnDispatcher
+from server.application.turns.execution import InProcessTurnExecutor
+from server.infrastructure.redis.transport import RedisEventBridge, RedisTransportConfig, RedisTurnDispatcher
+from server.infrastructure.redis.transport import TurnTaskCodec
+from server.modules.learning.emotional_support import ReplyRoute, SupportTurn, preflight_safety, safety_reply, strip_attachment_block
+from server.modules.sessions.service import DatabaseSessionService, LocalSessionService, local_session_service
+from server.application.turns.reliability import TurnReliabilityService
+from server.infrastructure.database.mysql import MySQLRuntime
+from server.modules.storage.service import (
+    purge_expired_guest_data,
+    purge_expired_storage_trash,
+    reconcile_all_storage_accounts,
+)
+from server.modules.quota.contracts import AdmitTurn, QuotaProblem
+from server.modules.quota.errors import QuotaErrorCode, QuotaRejectedError
+from server.modules.quota.operations import QuotaOperationsService
+from server.modules.quota.reaper import QuotaReservationReaper
+from server.modules.sessions.summary import schedule_summary
+from server.modules.sessions.incremental_summary import ConversationSummaryService, ConversationSummaryStore
+
+_PROJECT_ROOT = PROJECT_ROOT
+_DEFAULT_UPLOADS_ROOT = _PROJECT_ROOT / ".data" / "uploads"
+logger = logging.getLogger(__name__)
+
+
+def _session_uploads_root(context: SessionContext) -> Path:
+    """Return the upload namespace for a session (mirrors input_resolver logic)."""
+    return _DEFAULT_UPLOADS_ROOT / context.workspace_id / context.user_id / context.session_id
+
+
+def _enrich_content_with_attachments(
+    context: SessionContext,
+    content: str,
+    attachments: list[dict[str, str]],
+) -> str:
+    """Build the canonical, session-scoped text persisted for one turn."""
+
+    if not attachments:
+        return content
+    uploads_root = _session_uploads_root(context)
+    attachment_lines: list[str] = []
+    for attachment in attachments:
+        file_name = attachment.get("file_name", "")
+        if not file_name or "/" in file_name or "\\" in file_name or ".." in file_name:
+            raise ValueError("attachment file_name is invalid")
+        if not (uploads_root / file_name).is_file():
+            raise FileNotFoundError(f"attachment not found: {file_name}")
+        # ImageInputResolver resolves a bare filename inside the authenticated
+        # session upload namespace.  Do not expose a misleading project path.
+        attachment_lines.append(f"[图片] {file_name}\n路径: {file_name}")
+
+    block = "\n".join(attachment_lines)
+    prefix = f"{content}\n\n" if content else ""
+    return f"{prefix}---附件---\n{block}\n---附件结束---"
+
+
+
+
+class BackendGateway:
+    """The single writer and lifecycle owner for all backend Agent traffic."""
+
+    def __init__(
+        self,
+        *,
+        engine: AgentEngine | None = None,
+        dispatcher: TurnDispatcher | None = None,
+        repository: GatewayRepository | None = None,
+        sessions: LocalSessionService | DatabaseSessionService = local_session_service,
+        shutdown_grace_s: float | None = None,
+        event_retention_days: int | None = None,
+        max_events_per_session: int | None = None,
+        retention_cleanup_interval_s: float | None = None,
+    ) -> None:
+        from server.infrastructure.config.settings import settings
+
+        gateway_config = settings.gateway_runtime
+        self.engine = engine or LangGraphAgentEngine()
+        self._database_runtime: MySQLRuntime | None = None
+        if repository is not None:
+            self.repository = repository
+        elif str(gateway_config.get("persistence", "")).lower() == "mysql":
+            from server.infrastructure.config.settings import settings as runtime_settings
+            dsn = runtime_settings.NLP_AGENT_DATABASE_URL.strip()
+            if not dsn:
+                raise RuntimeError("MySQL persistence mode requires NLP_AGENT_DATABASE_URL")
+            self._database_runtime = MySQLRuntime.from_runtime(settings.database_runtime)
+            quota_enforcement = runtime_settings.quota_enforcement_enabled
+            self.repository = MySQLGatewayRepository(
+                dsn,
+                knowledge_point_prompt_budget=max(
+                    1, int(gateway_config.get("knowledge_point_prompt_budget", 12_000))
+                ),
+                quota_enforcement=quota_enforcement,
+            )
+        else:
+            raise RuntimeError("runtime persistence must be mysql; SQLite is migration-CLI only")
+        self._quota_rollout = settings.quota_rollout
+        self.quota_service = getattr(self.repository, "quota_service", None)
+        self.sessions = sessions
+        self.events = GatewayEventBroker()
+        self._in_process_executor: InProcessTurnExecutor | None = None
+        # Explicit repositories and dispatchers are used by tests and local
+        # integrations; only the fully automatic runtime path should create
+        # the production Redis/MySQL dispatcher.
+        self._remote_execution = (
+            dispatcher is None
+            and repository is None
+            and gateway_config.get("transport") == "redis"
+        )
+        self.emotional_support_enabled = (
+            settings.NLP_AGENT_EMOTIONAL_SUPPORT_ENABLED
+            and gateway_config.get("transport", "in_process") == "in_process"
+            and not self._remote_execution
+        )
+        self._event_bridge = None
+        self._conversation_summaries = (
+            ConversationSummaryService(ConversationSummaryStore(self._database_runtime.session_factory))
+            if self._database_runtime is not None and not self._remote_execution else None
+        )
+        if dispatcher is None and self._remote_execution:
+            redis_config = RedisTransportConfig(
+                url=str(gateway_config.get("redis_url", "redis://127.0.0.1:6379/0")),
+                task_stream=str(gateway_config.get("redis_turn_stream", "nlp-agent:turns")),
+                task_group=str(gateway_config.get("redis_turn_group", "nlp-agent-workers")),
+                event_channel=str(gateway_config.get("redis_event_channel", "nlp-agent:events")),
+                control_channel=str(gateway_config.get("redis_control_channel", "nlp-agent:control")),
+                reclaim_idle_ms=int(gateway_config.get("redis_reclaim_idle_ms", 60_000)),
+                poll_block_ms=int(gateway_config.get("redis_poll_block_ms", 2_000)),
+                quota_snapshot_channel=str(
+                    gateway_config.get(
+                        "redis_quota_snapshot_channel", "nlp-agent:quota-snapshot"
+                    )
+                ),
+                cancel_key_prefix=str(
+                    gateway_config.get("redis_cancel_key_prefix", "nlp-agent:cancel:")
+                ),
+                cancel_ttl_s=int(gateway_config.get("redis_cancel_ttl_s", 604_800)),
+                dead_letter_stream=str(
+                    gateway_config.get(
+                        "redis_dead_letter_stream", "nlp-agent:turns:dead"
+                    )
+                ),
+            )
+            redis_dispatcher = RedisTurnDispatcher.from_config(redis_config)
+            if self._database_runtime is None:
+                raise RuntimeError("Redis production dispatch requires MySQL runtime")
+            self.dispatcher = OutboxTurnDispatcher(
+                TurnReliabilityService(),
+                redis_dispatcher,
+            )
+            self._event_bridge = RedisEventBridge(
+                redis_dispatcher.client,
+                redis_config,
+                self.events,
+                observe=redis_dispatcher.observe,
+            )
+        else:
+            executor = InProcessTurnExecutor(
+                self.engine,
+                self.repository,
+                self._emit_from_engine,
+                prepare_study_turn=self._prepare_routed_study_turn,
+                conversation_summaries=self._conversation_summaries,
+                on_turn_completed=(
+                    partial(schedule_summary, self._database_runtime.session_factory)
+                    if self._database_runtime is not None
+                    else None
+                ),
+            )
+            self._in_process_executor = executor
+            self.dispatcher = dispatcher or InProcessTurnDispatcher(executor.run)
+        self._session_turn_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.shutdown_grace_s = max(
+            0.0,
+            float(
+                shutdown_grace_s
+                if shutdown_grace_s is not None
+                else gateway_config.get("shutdown_grace_s", 30)
+            ),
+        )
+        self.event_retention_days = max(
+            1,
+            int(
+                event_retention_days
+                if event_retention_days is not None
+                else gateway_config.get("event_retention_days", 7)
+            ),
+        )
+        self.max_events_per_session = max(
+            1,
+            int(
+                max_events_per_session
+                if max_events_per_session is not None
+                else gateway_config.get("max_events_per_session", 50_000)
+            ),
+        )
+        self.retention_cleanup_interval_s = max(
+            1.0,
+            float(
+                retention_cleanup_interval_s
+                if retention_cleanup_interval_s is not None
+                else gateway_config.get("retention_cleanup_interval_s", 3_600)
+            ),
+        )
+        self.quota_reap_interval_s = max(
+            1.0,
+            float(gateway_config.get("quota_reap_interval_s", 30)),
+        )
+        self.quota_operations_interval_s = max(
+            1.0,
+            float(gateway_config.get("quota_operations_interval_s", 3_600)),
+        )
+        self._maintenance_stop = asyncio.Event()
+        self._maintenance_task: asyncio.Task[None] | None = None
+        self._storage_reconciled = False
+        self._quota_reaper: QuotaReservationReaper | None = None
+        self._lifecycle_lock = asyncio.Lock()
+        self._started = False
+        self._accepting = False
+
+    @property
+    def authorization_session_factory(self):
+        """Optional MySQL session factory used by the web auth adapter."""
+        return self._database_runtime.session_factory if self._database_runtime is not None else None
+
+    async def start(self) -> None:
+        async with self._lifecycle_lock:
+            if self._started:
+                return
+            if self._database_runtime is not None:
+                await self._database_runtime.start()
+            if self.quota_service is not None:
+                await asyncio.to_thread(self.quota_service.verify_schema)
+            if not self._remote_execution:
+                await self.engine.start(self._emit_from_engine)
+            if self._event_bridge is not None:
+                await self._event_bridge.start()
+            interrupted = [] if self._remote_execution else await asyncio.to_thread(self.repository.recover_interrupted)
+            for turn in interrupted:
+                await self._emit(
+                    turn.turn_id,
+                    turn.session_id,
+                    GatewayEventType.TURN_FAILED,
+                    {"status": "interrupted", "error_kind": "gateway_restart"},
+                )
+            await self.prune_events()
+            self._maintenance_stop.clear()
+            self._maintenance_task = asyncio.create_task(
+                self._event_maintenance_loop(),
+                name="gateway-event-retention",
+            )
+            if self.quota_service is not None:
+                self._quota_reaper = QuotaReservationReaper(
+                    self.quota_service,
+                    interval_seconds=self.quota_reap_interval_s,
+                    operations_service=QuotaOperationsService(self.quota_service.engine),
+                    operations_interval_seconds=self.quota_operations_interval_s,
+                )
+                self._quota_reaper.start()
+            self._started = True
+            self._accepting = True
+            if self._conversation_summaries is not None:
+                self._conversation_summaries.start()
+
+    async def _event_maintenance_loop(self) -> None:
+        while not self._maintenance_stop.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._maintenance_stop.wait(),
+                    timeout=self.retention_cleanup_interval_s,
+                )
+            except asyncio.TimeoutError:
+                await self.prune_events()
+
+    async def prune_events(self) -> dict[str, int]:
+        result = await asyncio.to_thread(
+            self.repository.prune_events,
+            retention_days=self.event_retention_days,
+            max_events_per_session=self.max_events_per_session,
+        )
+        factory = self.authorization_session_factory
+        if factory is not None:
+            async with factory() as session:
+                async with session.begin():
+                    if not self._storage_reconciled:
+                        result["storage_accounts_reconciled"] = await reconcile_all_storage_accounts(session)
+                        self._storage_reconciled = True
+                    result["storage_trash_removed"] = await purge_expired_storage_trash(session)
+                    result["guest_data_accounts_removed"] = await purge_expired_guest_data(session)
+        return result
+
+    async def begin_shutdown(self) -> None:
+        """Enter draining state before network channels are stopped."""
+        async with self._lifecycle_lock:
+            self._accepting = False
+
+    def _require_started(self) -> None:
+        if not self._started or not self._accepting:
+            raise GatewayNotStartedError("Backend Gateway is not accepting turns")
+
+    async def create_session(
+        self,
+        principal: AuthenticatedPrincipal,
+        *,
+        workspace_id: str = "default",
+        channel: str = "web",
+    ) -> SessionContext:
+        self._require_started()
+        authorization_service.require(principal, Permission.AGENT_SESSION_CREATE, workspace_id=workspace_id)
+        return await self.sessions.create(
+            principal, workspace_id=workspace_id, channel=channel
+        )
+
+    async def submit_turn(
+        self, principal: AuthenticatedPrincipal, request: SubmitTurnRequest, *, auth_session_id: str | None = None
+    ) -> TurnAccepted:
+        self._require_started()
+        async with self._session_turn_locks[request.session_id]:
+            return await self._submit_turn_locked(principal, request, auth_session_id=auth_session_id)
+
+    async def _submit_turn_locked(
+        self, principal: AuthenticatedPrincipal, request: SubmitTurnRequest, *, auth_session_id: str | None = None
+    ) -> TurnAccepted:
+        context = await self.sessions.resolve(principal, request.session_id)
+        if auth_session_id:
+            context = context.model_copy(update={"auth_session_id": auth_session_id})
+        authorization_service.require(principal, Permission.AGENT_TURN_SUBMIT, workspace_id=context.workspace_id)
+        history = await self._emotion_history(context) if self.emotional_support_enabled else ()
+        safety = preflight_safety(request.content, history) if self.emotional_support_enabled else None
+        if request.evaluation is not None:
+            context = context.model_copy(
+                update={"observability_attributes": request.evaluation.trace_attributes()}
+            )
+        await self.sessions.touch(principal, request.session_id)
+        enriched_content = request.content if safety else _enrich_content_with_attachments(
+            context, request.content, request.attachments
+        )
+        if request.idempotency_key:
+            existing = await asyncio.to_thread(
+                self.repository.turn_for_idempotency,
+                user_id=context.user_id,
+                session_id=context.session_id,
+                idempotency_key=request.idempotency_key,
+            )
+            if (
+                existing is not None
+                and existing.input_text != enriched_content
+            ):
+                raise TurnConflictError(
+                    "idempotency key was already used for a different request"
+                )
+            if existing is not None and not (
+                existing.status == TurnStatus.FAILED
+                and existing.error_kind == "dispatch_failed"
+            ):
+                return TurnAccepted(
+                    turn_id=existing.turn_id,
+                    session_id=existing.session_id,
+                    status=existing.status,
+                    duplicate=True,
+                )
+        active = await asyncio.to_thread(
+            self.repository.active_turn_for_session, context.session_id
+        )
+        if active is not None:
+            if safety is not None:
+                raise EmotionalSafetyNotice(safety_reply(safety, request.content, history))
+            raise TurnConflictError(active.turn_id)
+        turn_id = str(uuid.uuid4())
+        from server.runtime.models.factory import get_global_model_factory
+        factory = get_global_model_factory()
+        task = TurnTask(
+            context=context,
+            turn_id=turn_id,
+            content=enriched_content,
+            user_text=request.content,
+            learning_context=request.learning_context,
+            learning_progress=None,
+            teaching_materials=TeachingMaterials(),
+            guided_session_id=None,
+            model_profile=factory.config.default_model_profile,
+            thinking_enabled=True,
+            authorization=ExecutionAuthorizationContext(
+                submitter_user_id=principal.user_id,
+                workspace_id=context.workspace_id,
+                authorization_version=principal.authorization_version,
+            ),
+            emotion_routing=self.emotional_support_enabled,
+            emotion_history=history,
+            safety_hint=safety,
+        )
+        if not task.emotion_routing:
+            task = await self._prepare_study_task(task)
+        quota_admission = None
+        reservation_id = None
+        if safety is None and self.quota_service is not None and self._quota_rollout.enabled_for(
+            context.user_id, context.workspace_id
+        ):
+            profile_name = task.model_profile
+            if not profile_name:
+                raise QuotaRejectedError(
+                    QuotaProblem(
+                        code=QuotaErrorCode.ADMISSION_DENIED,
+                        reason="额度校验需要明确的模型 Profile",
+                        remaining_micro=0,
+                        retryable=False,
+                    )
+                )
+            identity = factory.profile_identity(profile_name, "coordinator")
+            quota_admission = AdmitTurn(
+                request_id=request.idempotency_key or turn_id,
+                user_id=context.user_id,
+                workspace_id=context.workspace_id,
+                turn_id=turn_id,
+                model_profile=profile_name,
+                model_role="coordinator",
+                estimated_input_tokens=factory.estimate_input_tokens(
+                    profile_name, [enriched_content]
+                ),
+                estimated_output_tokens=identity.max_output_tokens or 0,
+                pricing_key=identity.pricing_key,
+                idempotency_key=request.idempotency_key or turn_id,
+            )
+            reservation_id = self.quota_service.reservation_id_for_turn(turn_id)
+        task = replace(task, reservation_id=reservation_id)
+        learning_snapshot = self._learning_snapshot(task)
+        if task.emotion_routing:
+            learning_snapshot["learning_context"] = None
+        turn, duplicate = await asyncio.to_thread(
+            self.repository.create_turn,
+            turn_id=turn_id,
+            session_id=context.session_id,
+            workspace_id=context.workspace_id,
+            user_id=context.user_id,
+            input_text=enriched_content,
+            idempotency_key=request.idempotency_key,
+            **learning_snapshot,
+            **({"reply_route": safety.route.value if safety else "pending"} if task.emotion_routing else {}),
+            dispatch_payload=TurnTaskCodec.dumps(task) if self._remote_execution else None,
+            quota_admission=quota_admission,
+            quota_role_codes=tuple(principal.roles),
+            quota_classroom_ids=tuple(principal.classroom_ids),
+        )
+        resubmitted = bool(
+            duplicate
+            and turn.status == TurnStatus.FAILED
+            and turn.error_kind == "dispatch_failed"
+        )
+        if duplicate and not resubmitted:
+            return TurnAccepted(
+                turn_id=turn.turn_id,
+                session_id=turn.session_id,
+                status=turn.status,
+                duplicate=True,
+            )
+        if resubmitted:
+            turn = await asyncio.to_thread(
+                self.repository.update_turn,
+                turn.turn_id,
+                TurnStatus.ACCEPTED,
+                dispatch_payload=TurnTaskCodec.dumps(task) if self._remote_execution else None,
+            )
+        await self._emit(
+            turn.turn_id,
+            context.session_id,
+            GatewayEventType.TURN_ACCEPTED,
+            {"status": TurnStatus.ACCEPTED.value},
+        )
+        task = replace(
+            task,
+            turn_id=turn.turn_id,
+            reservation_id=(
+                self.quota_service.reservation_id_for_turn(turn.turn_id)
+                if reservation_id is not None
+                else None
+            ),
+        )
+        try:
+            await self.dispatcher.submit(task)
+        except Exception as error:
+            error_message = "暂时无法启动这次回复，请稍后再试。" if task.emotion_routing else str(error)
+            await asyncio.to_thread(
+                self.repository.update_turn,
+                turn.turn_id,
+                TurnStatus.FAILED,
+                error_kind="dispatch_failed",
+                error_message=error_message,
+            )
+            if self.quota_service is not None and task.reservation_id:
+                await asyncio.to_thread(
+                    self.quota_service.release_reservation,
+                    task.reservation_id,
+                    turn_id=turn.turn_id,
+                    idempotency_key=f"dispatch-failed:{turn.turn_id}",
+                )
+            await self._emit(
+                turn.turn_id,
+                context.session_id,
+                GatewayEventType.TURN_FAILED,
+                {
+                    "status": TurnStatus.FAILED.value,
+                    "error_kind": "dispatch_failed",
+                    "message": error_message[:500],
+                },
+            )
+            raise
+        return TurnAccepted(
+            turn_id=turn.turn_id,
+            session_id=context.session_id,
+            status=TurnStatus.ACCEPTED,
+            duplicate=resubmitted,
+        )
+
+    async def _emotion_history(self, context: SessionContext) -> tuple[SupportTurn, ...]:
+        recent = await asyncio.to_thread(
+            self.repository.recent_completed_turns,
+            context.session_id,
+            user_id=context.user_id,
+            workspace_id=context.workspace_id,
+            limit=3,
+        )
+        history: list[SupportTurn] = []
+        for row in recent:
+            if row.reply_route in (None, ReplyRoute.STUDY):
+                if not history:
+                    history.append(SupportTurn(user_text="", assistant_text="", route=ReplyRoute.STUDY))
+                break
+            if row.reply_route not in (ReplyRoute.SUPPORT, ReplyRoute.SAFETY_CHECK, ReplyRoute.URGENT):
+                break
+            history.append(SupportTurn(
+                user_text=strip_attachment_block(row.input_text),
+                assistant_text=row.final_text or "",
+                route=ReplyRoute(row.reply_route),
+            ))
+        return tuple(reversed(history))
+
+    @staticmethod
+    def _learning_snapshot(task: TurnTask) -> dict[str, Any]:
+        guided_session = task.teaching_materials.guided_session
+        blueprint = guided_session.get("guided_blueprint") or {}
+        return {
+            "learning_context": task.learning_context,
+            "learning_progress": task.learning_progress,
+            "guided_session_id": task.guided_session_id,
+            "guided_blueprint_id": str(blueprint.get("id") or "") or None,
+            "guided_blueprint_snapshot_sha256": (
+                hashlib.sha256(json.dumps(blueprint, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+                if blueprint else None
+            ),
+            "guided_session_attempts": int(guided_session.get("attempts") or 0),
+            "guided_session_status": str(guided_session.get("status") or "active"),
+        }
+
+    async def _prepare_routed_study_turn(self, task: TurnTask) -> TurnTask:
+        task = await self._prepare_study_task(task)
+        written = await asyncio.to_thread(
+            self.repository.set_turn_learning_state,
+            task.turn_id,
+            **self._learning_snapshot(task),
+        )
+        if not written:
+            raise asyncio.CancelledError
+        return task
+
+    async def _prepare_study_task(self, task: TurnTask) -> TurnTask:
+        context = task.context
+        user_text = task.user_text if task.user_text is not None else task.content
+        if task.model_profile is not None:
+            from server.runtime.models.factory import get_global_model_factory
+
+            factory = get_global_model_factory()
+            profile = factory.config.profile(task.model_profile)
+            if not factory.profile_available(task.model_profile):
+                raise ValueError(f"模型 {profile.label} 暂不可用，请联系管理员配置模型服务。")
+        previous_context, progress = await asyncio.to_thread(
+            self.repository.latest_learning_state, context.session_id
+        )
+        await asyncio.to_thread(self.repository.expire_guided_sessions, session_id=context.session_id)
+        # The current turn carries the learner's choice. Older clients can omit it.
+        learning_context = task.learning_context or previous_context or LearningContext()
+        topic_changed = (
+            task.learning_context is not None
+            and previous_context is not None
+            and task.learning_context.topic_id != previous_context.topic_id
+        )
+        mode_changed = (
+            task.learning_context is not None
+            and previous_context is not None
+            and task.learning_context.mode != previous_context.mode
+        )
+        if topic_changed:
+            progress = None
+        if previous_context is not None and previous_context.mode == "socratic" and (topic_changed or mode_changed):
+            await asyncio.to_thread(self.repository.end_guided_sessions, session_id=context.session_id)
+        if learning_context is not None and progress is None:
+            progress = default_progress(learning_context)
+        learning_topic = None
+        if learning_context is not None and learning_context.topic_id:
+            learning_topic = await asyncio.to_thread(
+                self.repository.teaching_topic,
+                context.workspace_id,
+                learning_context.topic_id,
+            )
+            if learning_topic is None:
+                catalog = await asyncio.to_thread(
+                    self.repository.get_teaching_catalog,
+                    context.workspace_id,
+                )
+                if catalog["catalog"].get("topics"):
+                    raise TeachingConfigurationError(
+                        f"学习主题不可用：“{learning_context.topic_name or learning_context.topic_id}”，请重新选择主题。"
+                    )
+        guided_session: dict[str, Any] = {}
+        if learning_context is not None and learning_context.mode == "socratic":
+            guided_blueprint = await asyncio.to_thread(
+                self.repository.select_guided_blueprint,
+                workspace_id=context.workspace_id,
+                topic_id=learning_context.topic_id or "",
+            ) if learning_context.topic_id else None
+            guided_session = await asyncio.to_thread(
+                self.repository.start_or_resume_guided_session,
+                session_id=context.session_id,
+                workspace_id=context.workspace_id,
+                user_id=context.user_id,
+                topic_id=learning_context.topic_id or "",
+                first_message=user_text,
+                guided_blueprint=guided_blueprint,
+            )
+        mastery = {}
+        read_mastery = getattr(self.repository, "concept_mastery", None)
+        if read_mastery is not None:
+            try:
+                mastery = await asyncio.to_thread(read_mastery, user_id=context.user_id, workspace_id=context.workspace_id)
+            except Exception:
+                logger.warning("Student concept mastery temporarily unavailable")
+        teaching_materials = TeachingMaterials(
+            learning_topic=learning_topic or {},
+            guided_session=guided_session,
+            guided_blueprint=guided_session.get("guided_blueprint", {}),
+            concept_mastery=mastery,
+        )
+        return replace(
+            task,
+            learning_context=learning_context,
+            learning_progress=progress,
+            teaching_materials=teaching_materials,
+            guided_session_id=guided_session.get("id"),
+        )
+
+    async def inject_message(
+        self, principal: AuthenticatedPrincipal, request: InjectMessageRequest
+    ) -> TurnAccepted:
+        self._require_started()
+        context = await self.sessions.resolve(principal, request.session_id)
+        authorization_service.require(principal, Permission.AGENT_SESSION_UPDATE, workspace_id=context.workspace_id)
+        if self.emotional_support_enabled:
+            history = await self._emotion_history(context)
+            safety = preflight_safety(request.content, history)
+            if safety is not None:
+                raise EmotionalSafetyNotice(safety_reply(safety, request.content, history))
+            raise TurnConflictError("请结束当前回复，再把这段文字作为新消息发送。")
+        if self._remote_execution:
+            active = await asyncio.to_thread(
+                self.repository.active_turn_for_session, context.session_id
+            )
+            turn_id = active.turn_id if active is not None else None
+            if turn_id is not None and hasattr(self.dispatcher, "inject"):
+                await self.dispatcher.inject(turn_id, request.content)
+        else:
+            turn_id = await self.engine.inject(context, request.content)
+        if turn_id is None:
+            raise TurnConflictError("session has no active turn")
+        await self._emit(
+            turn_id,
+            context.session_id,
+            GatewayEventType.MESSAGE_INJECTED,
+            {"content": request.content},
+        )
+        turn = await asyncio.to_thread(self.repository.get_turn, turn_id)
+        return TurnAccepted(
+            turn_id=turn_id,
+            session_id=context.session_id,
+            status=turn.status if turn else TurnStatus.RUNNING,
+        )
+
+    async def cancel_turn(
+        self, principal: AuthenticatedPrincipal, turn_id: str
+    ) -> TurnRecord:
+        turn = await self.get_turn(principal, turn_id)
+        authorization_service.require(principal, Permission.AGENT_TURN_CANCEL, workspace_id=turn.workspace_id)
+        if turn.status not in {TurnStatus.ACCEPTED, TurnStatus.RUNNING}:
+            return turn
+        context = await self.sessions.resolve(principal, turn.session_id)
+        request_cancellation = getattr(self.repository, "request_turn_cancellation", None)
+        if request_cancellation is not None:
+            updated = await asyncio.to_thread(
+                request_cancellation,
+                turn_id=turn_id,
+                requested_by=principal.user_id,
+                reason="user_requested",
+            )
+            if updated is not None:
+                turn = updated
+        else:
+            turn = await asyncio.to_thread(
+                self.repository.update_turn,
+                turn_id,
+                TurnStatus.CANCELLED,
+            )
+        event = await asyncio.to_thread(
+            self.repository.ensure_event,
+            turn_id=turn_id,
+            session_id=context.session_id,
+            event_type=GatewayEventType.TURN_CANCELLED,
+            payload={"status": TurnStatus.CANCELLED.value},
+        )
+        self.events.publish(event)
+        try:
+            await self.dispatcher.cancel(turn_id)
+        except Exception:
+            # Cancellation is already durable in the repository and its event
+            # has been published. A transient Redis control-plane failure must
+            # not turn the user-facing cancel request into HTTP 500.
+            logger.warning(
+                "Turn cancellation dispatch failed after durable cancellation",
+                exc_info=True,
+                extra={"turn_id": turn_id},
+            )
+        updated = await asyncio.to_thread(self.repository.get_turn, turn_id)
+        return updated or turn
+
+    async def get_turn(
+        self, principal: AuthenticatedPrincipal, turn_id: str
+    ) -> TurnRecord:
+        authorization_service.require(principal, Permission.AGENT_SESSION_READ)
+        turn = await asyncio.to_thread(self.repository.get_turn, turn_id)
+        if turn is None:
+            raise ResourceNotFoundError(turn_id)
+        authorization_service.require_resource(
+            principal,
+            Permission.AGENT_SESSION_READ,
+            ResourceRef("turn", owner_user_id=turn.user_id, workspace_id=turn.workspace_id),
+        )
+        return turn
+
+    async def replay_events(
+        self,
+        principal: AuthenticatedPrincipal,
+        turn_id: str,
+        *,
+        after_sequence: int = 0,
+        limit: int = 500,
+    ) -> list[GatewayEvent]:
+        authorization_service.require(principal, Permission.AGENT_EVENT_REPLAY)
+        await self.get_turn(principal, turn_id)
+        return await asyncio.to_thread(
+            self.repository.events_after,
+            turn_id,
+            after_sequence=after_sequence,
+            limit=limit,
+        )
+
+    async def conversation_summary(self, principal: AuthenticatedPrincipal, session_id: str) -> dict:
+        context = await self.sessions.resolve(principal, session_id)
+        authorization_service.require(principal, Permission.AGENT_SESSION_READ, workspace_id=context.workspace_id)
+        read = getattr(self.repository, "conversation_summary", None)
+        if read is None:
+            return {"summary": None, "version": 0}
+        return await asyncio.to_thread(
+            read, session_id=context.session_id, user_id=context.user_id, workspace_id=context.workspace_id
+        )
+
+    async def list_turns(
+        self,
+        principal: AuthenticatedPrincipal,
+        session_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[TurnRecord]:
+        context = await self.sessions.resolve(principal, session_id)
+        authorization_service.require(principal, Permission.AGENT_SESSION_READ, workspace_id=context.workspace_id)
+        return await asyncio.to_thread(
+            self.repository.list_turns,
+            session_id,
+            limit=limit,
+        )
+
+    async def subscribe_session_events(
+        self,
+        principal: AuthenticatedPrincipal,
+        session_id: str,
+        *,
+        max_queue: int = 500,
+    ) -> GatewayEventSubscription:
+        self._require_started()
+        context = await self.sessions.resolve(principal, session_id)
+        authorization_service.require(principal, Permission.AGENT_SESSION_READ, workspace_id=context.workspace_id)
+        return self.events.open_subscription(
+            session_id=session_id,
+            maxsize=max_queue,
+        )
+
+    async def latest_event_sequence(
+        self,
+        principal: AuthenticatedPrincipal,
+        turn_id: str,
+    ) -> int:
+        await self.get_turn(principal, turn_id)
+        return await asyncio.to_thread(
+            self.repository.latest_event_sequence,
+            turn_id,
+        )
+
+    async def get_user_settings(
+        self,
+        principal: AuthenticatedPrincipal,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.repository.get_user_settings,
+            principal.user_id,
+        )
+
+    async def update_user_settings(
+        self,
+        principal: AuthenticatedPrincipal,
+        changes: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.repository.update_user_settings,
+            principal.user_id,
+            changes,
+        )
+
+    async def get_teaching_catalog(self, principal: AuthenticatedPrincipal, workspace_id: str) -> dict[str, Any]:
+        authorization_service.require(
+            principal,
+            Permission.LEARNING_CONTENT_READ_WORKSPACE,
+            workspace_id=workspace_id,
+        )
+        return await asyncio.to_thread(self.repository.get_teaching_catalog, workspace_id)
+
+    async def update_teaching_catalog(self, principal: AuthenticatedPrincipal, workspace_id: str, catalog: dict[str, Any]) -> dict[str, Any]:
+        authorization_service.require(
+            principal,
+            Permission.LEARNING_CONTENT_MANAGE,
+            workspace_id=workspace_id,
+        )
+        return await asyncio.to_thread(self.repository.update_teaching_catalog, workspace_id, catalog)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    async def stream_events(
+        self,
+        principal: AuthenticatedPrincipal,
+        turn_id: str,
+        *,
+        after_sequence: int = 0,
+        max_queue: int = 500,
+    ) -> AsyncIterator[GatewayEvent]:
+        turn = await self.get_turn(principal, turn_id)
+        subscription_id, queue = self.events.subscribe(
+            turn_id=turn_id, maxsize=max_queue
+        )
+        last_sequence = max(0, after_sequence)
+        try:
+            while True:
+                history = await self.replay_events(
+                    principal, turn_id, after_sequence=last_sequence, limit=2000
+                )
+                for event in history:
+                    last_sequence = event.sequence
+                    yield event
+                if len(history) < 2000:
+                    break
+            if any(event.type in {
+                GatewayEventType.TURN_COMPLETED,
+                GatewayEventType.TURN_FAILED,
+                GatewayEventType.TURN_CANCELLED,
+            } for event in history):
+                return
+            current_turn = await self.get_turn(principal, turn_id)
+            if current_turn.status in {
+                TurnStatus.COMPLETED,
+                TurnStatus.FAILED,
+                TurnStatus.CANCELLED,
+                TurnStatus.INTERRUPTED,
+            }:
+                if current_turn.status == TurnStatus.COMPLETED and isinstance(self.dispatcher, InProcessTurnDispatcher):
+                    # A terminal status can be committed before its final event.
+                    await self.dispatcher.wait_until_finished(turn_id)
+                missing = await self.replay_events(principal, turn_id, after_sequence=last_sequence, limit=2000)
+                for event in missing:
+                    yield event
+                return
+            while True:
+                event = await queue.get()
+                if event.sequence <= last_sequence:
+                    continue
+                if event.sequence > last_sequence + 1:
+                    while last_sequence + 1 < event.sequence:
+                        missing = await self.replay_events(
+                            principal,
+                            turn_id,
+                            after_sequence=last_sequence,
+                            limit=min(2000, event.sequence - last_sequence - 1),
+                        )
+                        if not missing:
+                            break
+                        for replayed in missing:
+                            last_sequence = replayed.sequence
+                            yield replayed
+                    if event.sequence <= last_sequence:
+                        continue
+                last_sequence = event.sequence
+                yield event
+                if event.type in {
+                    GatewayEventType.TURN_COMPLETED,
+                    GatewayEventType.TURN_FAILED,
+                    GatewayEventType.TURN_CANCELLED,
+                }:
+                    return
+        finally:
+            self.events.unsubscribe(subscription_id)
+
+    async def delete_session(
+        self, principal: AuthenticatedPrincipal, session_id: str
+    ) -> None:
+        async with self._session_turn_locks[session_id]:
+            context = await self.sessions.resolve(principal, session_id)
+            authorization_service.require(principal, Permission.AGENT_SESSION_DELETE, workspace_id=context.workspace_id)
+            active = await asyncio.to_thread(
+                self.repository.active_turn_for_session, session_id
+            )
+            if active is not None:
+                await self.cancel_turn(principal, active.turn_id)
+            mind_maps = getattr(self, "mind_map_storage", None)
+            if mind_maps is not None:
+                await asyncio.to_thread(mind_maps.delete_session, context)
+            await self.engine.delete_session(context)
+            await self.sessions.delete(principal, session_id)
+            await asyncio.to_thread(self.repository.delete_session, session_id)
+
+
+    async def grant_high_risk_tool(
+        self,
+        principal: AuthenticatedPrincipal,
+        *,
+        session_id: str,
+        tool_name: str,
+        reason: str,
+        ttl_s: float = 300,
+    ) -> dict[str, Any]:
+        context = await self.sessions.resolve(principal, session_id)
+        permission = required_permission_for_high_risk_tool(tool_name)
+        authorization_service.require(
+            principal,
+            permission,
+            workspace_id=context.workspace_id,
+        )
+        from server.runtime.tools.registry.catalog import physical_tool_manager
+
+        grant = physical_tool_manager.grant_high_risk_tool(
+            session_id=session_id,
+            tool_name=tool_name,
+            granted_by=principal.user_id,
+            reason=reason,
+            ttl_s=ttl_s,
+        )
+        return grant.model_dump(mode="json")
+
+    async def _emit_from_engine(
+        self,
+        turn_id: str,
+        session_id: str,
+        event_type: GatewayEventType,
+        payload: dict,
+    ) -> None:
+        if self._in_process_executor is not None:
+            self._in_process_executor.mark_activity(turn_id, event_type)
+        await self._emit(turn_id, session_id, event_type, payload)
+
+    async def _emit(
+        self,
+        turn_id: str,
+        session_id: str,
+        event_type: GatewayEventType,
+        payload: dict | None = None,
+    ) -> GatewayEvent:
+        event = await asyncio.to_thread(
+            self.repository.append_event,
+            turn_id=turn_id,
+            session_id=session_id,
+            event_type=event_type,
+            payload=payload,
+        )
+        self.events.publish(event)
+        return event
+
+    async def health(self) -> GatewayHealth:
+        repository = await asyncio.to_thread(self.repository.health)
+        return GatewayHealth(
+            status="ok" if self._started else "stopped",
+            started=self._started,
+            accepting_turns=self._accepting,
+            active_turns=self.dispatcher.active_count(),
+            subscribers=self.events.subscriber_count,
+            database=repository["database"],
+            durable_events=repository["durable_events"],
+        )
+
+    async def close(self, *, force: bool = False) -> None:
+        async with self._lifecycle_lock:
+            if not self._started:
+                await asyncio.to_thread(self.repository.flush)
+                self.repository.close()
+                if self._database_runtime is not None:
+                    await self._database_runtime.close()
+                return
+            self._accepting = False
+            self._maintenance_stop.set()
+            if self._maintenance_task is not None:
+                await asyncio.gather(self._maintenance_task, return_exceptions=True)
+                self._maintenance_task = None
+            if self._quota_reaper is not None:
+                await self._quota_reaper.stop()
+                self._quota_reaper = None
+            if self._event_bridge is not None:
+                await self._event_bridge.close()
+            await self.dispatcher.close(
+                force=force, grace_s=self.shutdown_grace_s
+            )
+            if self._conversation_summaries is not None:
+                await self._conversation_summaries.close()
+            if not self._remote_execution:
+                await self.engine.close()
+            await asyncio.to_thread(self.repository.flush)
+            self.repository.close()
+            if self._database_runtime is not None:
+                await self._database_runtime.close()
+            self._session_turn_locks.clear()
+            self._started = False

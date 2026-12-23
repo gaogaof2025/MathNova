@@ -10,12 +10,12 @@ from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, ToolMessage, message_chunk_to_message
 
-from core.model_runtime.factory import ModelFactory
-from core.model_runtime.reporters import (
+from server.runtime.models.factory import ModelFactory
+from server.runtime.models.reporters import (
     InMemoryModelUsageReporter,
     ModelUsageReporterSlot,
 )
-from core.model_runtime.usage import UsageAttributionContext, bind_usage_attribution
+from server.runtime.models.usage import UsageAttributionContext, bind_usage_attribution
 
 
 ADD_TOOL: dict[str, Any] = {

@@ -14,7 +14,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-from server.agent.compression.snip_compact import (
+from server.runtime.context.compression.snip_compact import (
     snip_compact_if_needed,
     snip_by_id_range,
     derive_short_id,
@@ -142,7 +142,7 @@ def test_should_nudge():
 def test_protected_recent():
     print("=== Test 6: 最近 KEEP_RECENT 条消息受保护 ===")
     import uuid
-    from server.agent.compression.snip_compact import KEEP_RECENT
+    from server.runtime.context.compression.snip_compact import KEEP_RECENT
 
     sys_msg = SystemMessage(content="System", id="sys-1")
     msgs = [sys_msg]

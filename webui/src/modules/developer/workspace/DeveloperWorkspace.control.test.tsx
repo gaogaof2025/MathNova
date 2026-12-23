@@ -262,7 +262,7 @@ describe("developer control-plane configuration", () => {
       provider: "qwen",
       coordinator: "worker-qwen",
       worker: "worker-qwen",
-      utility: "worker-qwen",
+      utility: "worker-fast",
     }));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
   });

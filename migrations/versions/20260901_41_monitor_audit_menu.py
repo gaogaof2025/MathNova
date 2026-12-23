@@ -3,8 +3,8 @@
 from alembic import context, op
 import sqlalchemy as sa
 
-from core.rbac import Permission
-from server.rbac.catalog import MENU_CATALOG, menu_id, menu_row, role_id
+from server.modules.permissions.authorization import Permission
+from server.modules.permissions.catalog import MENU_CATALOG, menu_id, menu_row, role_id
 
 
 revision = "20260901_41_monitor_audit"

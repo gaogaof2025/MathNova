@@ -7,8 +7,8 @@ import asyncio
 from contextlib import suppress
 import json
 
-from core.tool_config import load_agent_runtime_config
-from server.tools.academic.runtime import create_academic_redis_store
+from server.runtime.tools.registry.config import load_agent_runtime_config
+from server.runtime.tools.academic.runtime import create_academic_redis_store
 
 
 async def run(day: str | None) -> int:

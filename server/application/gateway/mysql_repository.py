@@ -1,0 +1,947 @@
+"""Synchronous GatewayRepository-compatible facade backed exclusively by MySQL.
+
+The Gateway calls repository methods from worker threads, so this facade owns a
+short SQLAlchemy transaction per command while the schema remains Alembic-only.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import bindparam, create_engine, text
+from sqlalchemy.engine import Connection
+
+from server.modules.learning.context import LearningContext, LearningProgress, knowledge_point_ids, read_learning_context
+from server.application.gateway.analytics_time import localize_turn_time
+from server.application.gateway.contracts import (
+    GatewayEvent,
+    GatewayEventType,
+    GuidedSessionRef,
+    TeachingConfigurationError,
+    TurnClaimMismatchError,
+    TurnRecord,
+    TurnStatus,
+)
+from server.modules.storage.policy import StorageBucket
+from server.modules.storage.quota import SyncStorageQuota
+from server.modules.quota.contracts import AdmitTurn
+from server.modules.quota.service import QuotaService, retry_mysql_transaction
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _learning_state(
+    learning_context: LearningContext | None,
+    learning_progress: LearningProgress | None,
+    guided_session_id: str | None,
+    guided_blueprint_id: str | None,
+    guided_blueprint_snapshot_sha256: str | None,
+    guided_session_attempts: int | None,
+    guided_session_status: str | None,
+) -> dict[str, Any]:
+    state = {
+        "context": learning_context.model_dump(mode="json") if learning_context else None,
+        "progress": learning_progress.model_dump(mode="json") if learning_progress else None,
+    }
+    if guided_session_id is not None:
+        state.update(
+            guided_session_id=guided_session_id,
+            guided_blueprint_id=guided_blueprint_id,
+            guided_blueprint_snapshot_sha256=guided_blueprint_snapshot_sha256,
+            guided_session_attempts=guided_session_attempts or 0,
+            guided_session_status=guided_session_status or "active",
+        )
+    return state
+
+
+class MySQLGatewayRepository:
+    def __init__(
+        self,
+        url: str,
+        *,
+        knowledge_point_prompt_budget: int = 12_000,
+        quota_enforcement: bool = False,
+    ) -> None:
+        if not url.startswith("mysql+aiomysql://"):
+            raise ValueError("MySQL Gateway repository requires mysql+aiomysql DSN")
+        self._engine = create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"), pool_pre_ping=True)
+        self.knowledge_point_prompt_budget = max(1, knowledge_point_prompt_budget)
+        self.quota_service = QuotaService(self._engine) if quota_enforcement else None
+
+    def _runtime_begin(self):
+        return self._engine.begin()
+
+    def _row(self, turn_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as c:
+            row = c.execute(text("SELECT * FROM nlp_turns WHERE id=:id"), {"id": turn_id}).mappings().first()
+            return dict(row) if row else None
+
+    def _record(self, row: dict[str, Any]) -> TurnRecord:
+        state = self._json(row.get("learning_state_json") or {})
+        guided = None
+        if state.get("guided_session_id"):
+            guided = GuidedSessionRef(
+                id=state["guided_session_id"],
+                blueprint_id=state.get("guided_blueprint_id"),
+                blueprint_snapshot_sha256=state.get("guided_blueprint_snapshot_sha256"),
+                attempts=state.get("guided_session_attempts") or 0,
+                status=state.get("guided_session_status") or "active",
+            )
+        return TurnRecord(
+            turn_id=row["id"],
+            session_id=row["conversation_id"],
+            workspace_id=row["workspace_id"],
+            user_id=row["user_id"],
+            status=TurnStatus(row["status"]),
+            input_text=row["input_text"],
+            reply_route=row.get("reply_route"),
+            learning_context=read_learning_context(state["context"]) if state.get("context") else None,
+            learning_progress=LearningProgress.model_validate(state["progress"]) if state.get("progress") else None,
+            guided_session=guided,
+            final_text=row.get("result_text"),
+            error_kind=row.get("error_kind"),
+            error_message=row.get("error_message"),
+            created_at=row["created_at"],
+            started_at=row.get("started_at"),
+            completed_at=row.get("completed_at"),
+        )
+
+    @staticmethod
+    def _ensure_conversation(
+        connection: Connection,
+        *,
+        session_id: str,
+        workspace_id: str,
+        user_id: str,
+        title: str,
+    ) -> None:
+        existing = connection.execute(
+            text(
+                "SELECT workspace_id,owner_user_id FROM nlp_conversations "
+                "WHERE id=:id FOR UPDATE"
+            ),
+            {"id": session_id},
+        ).mappings().first()
+        if existing is not None and (
+            existing["workspace_id"] != workspace_id
+            or existing["owner_user_id"] != user_id
+        ):
+            raise PermissionError("conversation belongs to another principal")
+        connection.execute(
+            text(
+                "INSERT INTO nlp_conversations(id,workspace_id,owner_user_id,title,status) "
+                "VALUES(:id,:workspace,:user,:title,'active') "
+                "ON DUPLICATE KEY UPDATE id=VALUES(id)"
+            ),
+            {
+                "id": session_id,
+                "workspace": workspace_id,
+                "user": user_id,
+                "title": title[:255],
+            },
+        )
+        identity = connection.execute(
+            text(
+                "SELECT workspace_id,owner_user_id FROM nlp_conversations "
+                "WHERE id=:id"
+            ),
+            {"id": session_id},
+        ).mappings().one()
+        if identity["workspace_id"] != workspace_id or identity["owner_user_id"] != user_id:
+            raise PermissionError("conversation identity does not match the current session")
+
+    def create_turn(
+        self,
+        *,
+        turn_id: str,
+        session_id: str,
+        workspace_id: str,
+        user_id: str,
+        input_text: str,
+        idempotency_key: str | None,
+        reply_route: str | None = None,
+        learning_context: LearningContext | None = None,
+        learning_progress: LearningProgress | None = None,
+        guided_session_id: str | None = None,
+        guided_blueprint_id: str | None = None,
+        guided_blueprint_snapshot_sha256: str | None = None,
+        guided_session_attempts: int | None = None,
+        guided_session_status: str | None = None,
+        dispatch_payload: str | None = None,
+        quota_admission: AdmitTurn | None = None,
+        quota_role_codes: tuple[str, ...] = (),
+        quota_classroom_ids: tuple[str, ...] = (),
+        **_: Any,
+    ) -> tuple[TurnRecord, bool]:
+        quota_service = getattr(self, "quota_service", None)
+
+        def create_once() -> tuple[TurnRecord | None, bool]:
+            with self._runtime_begin() as c:
+                self._ensure_conversation(
+                    c,
+                    session_id=session_id,
+                    workspace_id=workspace_id,
+                    user_id=user_id,
+                    title=input_text if reply_route in (None, "study") else "",
+                )
+                if idempotency_key:
+                    old = c.execute(text("SELECT * FROM nlp_turns WHERE user_id=:u AND conversation_id=:s AND idempotency_key=:k"), {"u": user_id, "s": session_id, "k": idempotency_key}).mappings().first()
+                    if old:
+                        if (
+                            old["status"] == "failed"
+                            and old.get("error_kind") == "dispatch_failed"
+                            and quota_service is not None
+                            and quota_admission is not None
+                        ):
+                            quota_service.admit_in_transaction(
+                                c,
+                                quota_admission.model_copy(
+                                    update={"turn_id": old["id"]}
+                                ),
+                                role_codes=quota_role_codes,
+                                classroom_ids=quota_classroom_ids,
+                            )
+                        return self._record(dict(old)), True
+                if quota_service is not None and quota_admission is not None:
+                    quota_service.admit_in_transaction(
+                        c,
+                        quota_admission,
+                        role_codes=quota_role_codes,
+                        classroom_ids=quota_classroom_ids,
+                    )
+                state = _learning_state(
+                    learning_context, learning_progress, guided_session_id,
+                    guided_blueprint_id, guided_blueprint_snapshot_sha256,
+                    guided_session_attempts, guided_session_status,
+                )
+                state_json = json.dumps(state, ensure_ascii=False)
+                storage = SyncStorageQuota(c, owner_user_id=user_id)
+                storage_reservation = storage.reserve(
+                    StorageBucket.CORE,
+                    len(input_text.encode("utf-8")) * 2
+                    + len(state_json.encode("utf-8"))
+                    + len(input_text.encode("utf-8"))
+                    + 1024,
+                    resource_type="turn",
+                    resource_key=turn_id,
+                )
+                c.execute(
+                    text(
+                        "INSERT INTO nlp_turns(id,conversation_id,workspace_id,user_id,status,"
+                        "input_text,reply_route,learning_state_json,idempotency_key) "
+                        "VALUES(:id,:s,:w,:u,'accepted',:input,:route,:state,:key)"
+                    ),
+                    {"id": turn_id, "s": session_id, "w": workspace_id, "u": user_id,
+                     "input": input_text, "route": reply_route, "state": state_json, "key": idempotency_key},
+                )
+                message_sequence = int(
+                    c.execute(
+                        text("SELECT COALESCE(MAX(sequence),0)+1 FROM nlp_conversation_messages WHERE conversation_id=:session"),
+                        {"session": session_id},
+                    ).scalar_one()
+                )
+                c.execute(
+                    text(
+                        "INSERT INTO nlp_conversation_messages(id,conversation_id,turn_id,sequence,role,content) "
+                        "VALUES(UUID(),:session,:turn,:sequence,'user',:content)"
+                    ),
+                    {"session": session_id, "turn": turn_id, "sequence": message_sequence, "content": input_text},
+                )
+                if dispatch_payload is not None:
+                    c.execute(text("INSERT INTO nlp_outbox_messages(id,topic,payload_json,status) VALUES(UUID(),'turn.dispatch',:payload,'pending')"), {"payload": json.dumps({"turn_id": turn_id, "task": dispatch_payload})})
+                storage.finalize(storage_reservation, reconcile=True)
+            return None, False
+
+        existing_record, duplicate = retry_mysql_transaction(create_once)
+        if duplicate:
+            return existing_record, True  # type: ignore[return-value]
+        record = self._record(self._row(turn_id) or {})
+        if quota_service is not None and quota_admission is not None:
+            quota_service.notify_reservation(
+                quota_service.reservation_id_for_turn(turn_id)
+            )
+        return record, False
+
+    def update_turn(self, turn_id: str, status: TurnStatus, *, final_text=None, error_kind=None, error_message=None, dispatch_payload: str | None = None, expected_claim_generation: int | None = None, reply_route: str | None = None) -> TurnRecord:
+        terminal = status in {TurnStatus.COMPLETED, TurnStatus.FAILED, TurnStatus.CANCELLED, TurnStatus.INTERRUPTED}
+        preserve_terminal = False
+        with self._runtime_begin() as c:
+            current = c.execute(
+                text("SELECT user_id,result_text,error_message,status,error_kind,claim_generation,learning_state_json FROM nlp_turns WHERE id=:id FOR UPDATE"),
+                {"id": turn_id},
+            ).mappings().first()
+            if current is None:
+                raise KeyError(turn_id)
+            if (
+                expected_claim_generation is not None
+                and int(current["claim_generation"]) != expected_claim_generation
+            ):
+                raise TurnClaimMismatchError(turn_id)
+            retrying_dispatch_failure = (
+                current["status"] == TurnStatus.FAILED.value
+                and current["error_kind"] == "dispatch_failed"
+                and status == TurnStatus.ACCEPTED
+            )
+            if (
+                current["status"] in {"completed", "failed", "cancelled", "interrupted"}
+                and current["status"] != status.value
+                and not retrying_dispatch_failure
+            ):
+                preserve_terminal = True
+            storage = None
+            storage_reservation = None
+            if not preserve_terminal:
+                stored_error = (error_message or "")[:1000] or None
+                old_result_size = len((current["result_text"] or "").encode("utf-8")) + len((current["error_message"] or "").encode("utf-8"))
+                new_result_size = len((final_text or "").encode("utf-8")) + len((stored_error or "").encode("utf-8"))
+                result_delta = max(0, new_result_size - old_result_size)
+                if result_delta:
+                    storage = SyncStorageQuota(c, owner_user_id=str(current["user_id"]))
+                    storage_reservation = storage.reserve(
+                        StorageBucket.CORE,
+                        result_delta,
+                        resource_type="turn_result",
+                        resource_key=turn_id,
+                    )
+                c.execute(
+                    text(
+                        "UPDATE nlp_turns SET status=:status,result_text=:result,error_kind=:kind,"
+                        "error_message=:message,reply_route=COALESCE(:route,reply_route),"
+                        "started_at=CASE WHEN :status='running' THEN "
+                        "COALESCE(started_at,UTC_TIMESTAMP(6)) ELSE started_at END,"
+                        "completed_at=CASE WHEN :terminal=1 THEN UTC_TIMESTAMP(6) ELSE completed_at END "
+                        "WHERE id=:id"
+                    ),
+                    {"status": status.value, "result": final_text, "kind": error_kind, "message": stored_error,
+                     "route": reply_route, "terminal": int(terminal), "id": turn_id},
+                )
+                if status == TurnStatus.COMPLETED and final_text:
+                    from server.modules.personalization.jobs import enqueue_turn
+                    enqueue_turn(c, turn_id)
+            if not preserve_terminal and dispatch_payload is not None:
+                c.execute(text("INSERT INTO nlp_outbox_messages(id,topic,payload_json,status) VALUES(UUID(),'turn.dispatch',:payload,'pending')"), {"payload": json.dumps({"turn_id": turn_id, "task": dispatch_payload})})
+            if storage is not None:
+                storage.finalize(storage_reservation, reconcile=True)
+        row = self._row(turn_id)
+        if row is None:
+            raise KeyError(turn_id)
+        return self._record(row)
+
+    def concept_mastery(self, *, user_id: str, workspace_id: str) -> dict[str, str]:
+        with self._engine.connect() as c:
+            rows = c.execute(text(
+                "SELECT concept,status FROM (SELECT m.concept,m.status,"
+                "ROW_NUMBER() OVER (PARTITION BY m.concept ORDER BY t.completed_at DESC,t.id DESC) AS rn "
+                "FROM nlp_student_concept_mastery m JOIN nlp_turns t ON t.id=m.turn_id "
+                "WHERE t.user_id=:u AND t.workspace_id=:w AND t.status='completed' "
+                "AND COALESCE(t.reply_route,'study')='study') ranked WHERE rn=1"
+            ), {"u": user_id, "w": workspace_id}).all()
+        return dict(rows)
+
+    def record_concept_mastery(self, *, turn_id: str, user_id: str, workspace_id: str, assessments: list[dict]) -> None:
+        with self._runtime_begin() as c:
+            allowed = c.execute(text(
+                "SELECT id FROM nlp_turns WHERE id=:id AND user_id=:u AND workspace_id=:w "
+                "AND status='completed' AND COALESCE(reply_route,'study')='study' FOR UPDATE"
+            ), {"id": turn_id, "u": user_id, "w": workspace_id}).first()
+            if allowed is None:
+                return
+            for assessment in assessments:
+                c.execute(text(
+                    "INSERT INTO nlp_student_concept_mastery(turn_id,concept,status,evidence) "
+                    "VALUES(:id,:concept,:status,:evidence) ON DUPLICATE KEY UPDATE turn_id=turn_id"
+                ), {"id": turn_id, **assessment})
+
+    def set_turn_learning_state(
+        self,
+        turn_id: str,
+        *,
+        learning_context: LearningContext | None,
+        learning_progress: LearningProgress | None,
+        guided_session_id: str | None = None,
+        guided_blueprint_id: str | None = None,
+        guided_blueprint_snapshot_sha256: str | None = None,
+        guided_session_attempts: int = 0,
+        guided_session_status: str = "active",
+        expected_claim_generation: int | None = None,
+    ) -> bool:
+        state = _learning_state(
+            learning_context, learning_progress, guided_session_id,
+            guided_blueprint_id, guided_blueprint_snapshot_sha256,
+            guided_session_attempts, guided_session_status,
+        )
+        state_json = json.dumps(state, ensure_ascii=False)
+        with self._runtime_begin() as connection:
+            current = connection.execute(
+                text(
+                    "SELECT user_id,status,claim_generation,"
+                    "OCTET_LENGTH(CAST(COALESCE(learning_state_json,JSON_OBJECT()) AS CHAR)) AS state_bytes "
+                    "FROM nlp_turns WHERE id=:id FOR UPDATE"
+                ),
+                {"id": turn_id},
+            ).mappings().first()
+            if current is None:
+                raise KeyError(turn_id)
+            if expected_claim_generation is not None and int(current["claim_generation"]) != expected_claim_generation:
+                raise TurnClaimMismatchError(turn_id)
+            if current["status"] not in (TurnStatus.ACCEPTED.value, TurnStatus.RUNNING.value):
+                return False
+            delta = max(0, len(state_json.encode("utf-8")) - int(current["state_bytes"]))
+            storage = SyncStorageQuota(connection, owner_user_id=str(current["user_id"]))
+            reservation = storage.reserve(StorageBucket.CORE, delta, resource_type="turn_state", resource_key=turn_id)
+            connection.execute(
+                text("UPDATE nlp_turns SET learning_state_json=:state WHERE id=:id"),
+                {"id": turn_id},
+            )
+            storage.finalize(reservation, reconcile=True)
+        return True
+
+    def get_turn(self, turn_id: str) -> TurnRecord | None:
+        row = self._row(turn_id)
+        return self._record(row) if row else None
+
+    def request_turn_cancellation(
+        self, *, turn_id: str, requested_by: str, reason: str = "user_requested"
+    ) -> TurnRecord | None:
+        """Record cancellation in MySQL before any transport-level signal."""
+        with self._runtime_begin() as c:
+            row = c.execute(
+                text("SELECT status FROM nlp_turns WHERE id=:id FOR UPDATE"),
+                {"id": turn_id},
+            ).mappings().first()
+            if row is None:
+                return None
+            c.execute(
+                text(
+                    "INSERT INTO nlp_turn_cancellations(turn_id,requested_by,reason) "
+                    "VALUES(:turn_id,:requested_by,:reason) "
+                    "ON DUPLICATE KEY UPDATE turn_id=VALUES(turn_id)"
+                ),
+                {
+                    "turn_id": turn_id,
+                    "requested_by": requested_by,
+                    "reason": reason[:500],
+                },
+            )
+            if row["status"] in {"accepted", "running"}:
+                c.execute(
+                    text(
+                        "UPDATE nlp_turns SET status='cancelled', "
+                        "completed_at=UTC_TIMESTAMP(6) WHERE id=:id"
+                    ),
+                    {"id": turn_id},
+                )
+        return self.get_turn(turn_id)
+
+    def active_turn_for_session(self, session_id: str, *, exclude_turn_id: str | None = None) -> TurnRecord | None:
+        with self._engine.connect() as c:
+            row = c.execute(text("SELECT * FROM nlp_turns WHERE conversation_id=:s AND status IN ('accepted','running') AND (:exclude IS NULL OR id<>:exclude) ORDER BY created_at DESC LIMIT 1"), {"s": session_id, "exclude": exclude_turn_id}).mappings().first()
+        return self._record(dict(row)) if row else None
+
+    def turn_for_idempotency(self, *, user_id: str, session_id: str, idempotency_key: str) -> TurnRecord | None:
+        with self._engine.connect() as c:
+            row = c.execute(text("SELECT * FROM nlp_turns WHERE user_id=:u AND conversation_id=:s AND idempotency_key=:k"), {"u": user_id, "s": session_id, "k": idempotency_key}).mappings().first()
+        return self._record(dict(row)) if row else None
+
+    def append_event(self, *, turn_id: str, session_id: str, event_type: GatewayEventType, payload=None, expected_claim_generation: int | None = None) -> GatewayEvent:
+        with self._runtime_begin() as c:
+            current_generation = c.execute(
+                text("SELECT claim_generation FROM nlp_turns WHERE id=:id FOR UPDATE"),
+                {"id": turn_id},
+            ).scalar_one_or_none()
+            if current_generation is None:
+                raise KeyError(turn_id)
+            current_generation = int(current_generation)
+            if (
+                expected_claim_generation is not None
+                and int(current_generation) != expected_claim_generation
+            ):
+                raise TurnClaimMismatchError(turn_id)
+            current_user_id = c.execute(
+                text("SELECT user_id FROM nlp_turns WHERE id=:id FOR UPDATE"),
+                {"id": turn_id},
+            ).scalar_one()
+            payload_json = json.dumps(payload or {}, ensure_ascii=False)
+            storage = SyncStorageQuota(c, owner_user_id=str(current_user_id))
+            storage_reservation = storage.reserve(
+                StorageBucket.CORE,
+                len(payload_json.encode("utf-8")) + 256,
+                resource_type="turn_event",
+                resource_key=f"{turn_id}:{event_type.value}",
+            )
+            sequence = int(c.execute(text("SELECT COALESCE(MAX(sequence),0)+1 FROM nlp_turn_events WHERE turn_id=:id"), {"id": turn_id}).scalar_one())
+            event_id = str(uuid.uuid4())
+            c.execute(text("INSERT INTO nlp_turn_events(id,turn_id,sequence,claim_generation,event_type,payload_json) VALUES(:event,:turn,:seq,:generation,:type,:payload)"), {"event": event_id, "turn": turn_id, "seq": sequence, "generation": current_generation, "type": event_type.value, "payload": payload_json})
+            storage.finalize(storage_reservation, reconcile=True)
+        return GatewayEvent(event_id=event_id, turn_id=turn_id, session_id=session_id, sequence=sequence, type=event_type, payload=payload or {})
+
+    def events_after(self, turn_id: str, *, after_sequence: int = 0, limit: int = 500) -> list[GatewayEvent]:
+        with self._engine.connect() as c:
+            rows = c.execute(text("SELECT e.*, t.conversation_id FROM nlp_turn_events e JOIN nlp_turns t ON t.id=e.turn_id WHERE e.turn_id=:id AND e.sequence>:after ORDER BY e.sequence LIMIT :limit"), {"id": turn_id, "after": max(0, after_sequence), "limit": min(max(1, limit), 2000)}).mappings().all()
+        return [GatewayEvent(event_id=r["id"], turn_id=turn_id, session_id=r["conversation_id"], sequence=r["sequence"], type=GatewayEventType(r["event_type"]), created_at=r["created_at"], payload=self._json(r["payload_json"])) for r in rows]
+
+    def ensure_event(self, *, turn_id: str, session_id: str, event_type: GatewayEventType, payload=None, expected_claim_generation: int | None = None) -> GatewayEvent:
+        existing = next((e for e in self.events_after(turn_id, limit=2000) if e.type == event_type), None)
+        return existing or self.append_event(turn_id=turn_id, session_id=session_id, event_type=event_type, payload=payload, expected_claim_generation=expected_claim_generation)
+
+    def conversation_summary(self, *, session_id: str, user_id: str, workspace_id: str) -> dict:
+        with self._engine.connect() as connection:
+            row = connection.execute(text(
+                "SELECT s.summary,s.version FROM nlp_conversation_context_summaries s "
+                "JOIN nlp_conversations c ON c.id=s.conversation_id "
+                "WHERE c.id=:session AND c.owner_user_id=:user AND c.workspace_id=:workspace AND c.status='active'"
+            ), {"session": session_id, "user": user_id, "workspace": workspace_id}).mappings().first()
+        return {"summary": row["summary"], "version": row["version"]} if row else {"summary": None, "version": 0}
+
+    def list_turns(self, session_id: str, *, limit: int = 100) -> list[TurnRecord]:
+        with self._engine.connect() as c:
+            rows = c.execute(text("SELECT * FROM nlp_turns WHERE conversation_id=:s ORDER BY created_at DESC LIMIT :limit"), {"s": session_id, "limit": min(max(1, limit), 500)}).mappings().all()
+        return [self._record(dict(r)) for r in rows]
+
+    def recent_completed_turns(
+        self, session_id: str, *, user_id: str, workspace_id: str, limit: int = 3,
+    ) -> list[TurnRecord]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT * FROM nlp_turns WHERE conversation_id=:session AND user_id=:user "
+                    "AND workspace_id=:workspace AND status='completed' "
+                    "ORDER BY created_at DESC,id DESC LIMIT :limit"
+                ),
+                {"session": session_id, "user": user_id, "workspace": workspace_id, "limit": min(max(1, limit), 500)},
+            ).mappings().all()
+        return [self._record(dict(row)) for row in rows]
+
+    def list_question_turns(self, *, workspace_id: str, since: str, timezone_name: str = "UTC") -> list[dict[str, Any]]:
+        """Teacher read model: structured question rows for analytics.
+
+        Deliberately omits ``input_text`` so teacher analytics can only report
+        aggregates, never the raw student question text.  The time window is the
+        only bound: aggregation must reflect every turn, not a sampled prefix.
+        """
+        with self._engine.connect() as c:
+            rows = c.execute(
+                text(
+                    "SELECT conversation_id,user_id,error_kind,created_at,learning_state_json "
+                    "FROM nlp_turns WHERE workspace_id=:w AND created_at>=:since "
+                    "AND (reply_route IS NULL OR reply_route='study') "
+                    "ORDER BY created_at"
+                ),
+                {"w": workspace_id, "since": since},
+            ).mappings().all()
+            user_ids = sorted({str(row["user_id"]) for row in rows if row["user_id"]})
+            profiles: dict[str, dict[str, Any]] = {}
+            if user_ids:
+                profile_rows = c.execute(
+                    text(
+                        "SELECT u.id AS user_id,u.username,u.display_name,r.code AS role_code "
+                        "FROM nlp_users u "
+                        "LEFT JOIN nlp_user_roles ur ON ur.user_id=u.id "
+                        "AND (ur.expires_at IS NULL OR ur.expires_at>UTC_TIMESTAMP()) "
+                        "LEFT JOIN nlp_roles r ON r.id=ur.role_id AND r.status='active' "
+                        "WHERE u.id IN :user_ids AND u.status='active' AND u.deleted_at IS NULL"
+                    ).bindparams(bindparam("user_ids", expanding=True)),
+                    {"user_ids": user_ids},
+                ).mappings().all()
+                for profile in profile_rows:
+                    item = profiles.setdefault(
+                        str(profile["user_id"]),
+                        {
+                            "display_name": profile["display_name"],
+                            "username": profile["username"],
+                            "role_codes": [],
+                        },
+                    )
+                    if profile["role_code"]:
+                        item["role_codes"].append(str(profile["role_code"]))
+                for item in profiles.values():
+                    item["role_codes"] = sorted(set(item["role_codes"]))
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            context = (self._json(row["learning_state_json"] or {}) or {}).get("context") or {}
+            created = row["created_at"]
+            day, hour, weekday = localize_turn_time(created, timezone_name)
+            profile = profiles.get(str(row["user_id"]), {})
+            result.append(
+                {
+                    "session_id": row["conversation_id"],
+                    "user_id": row["user_id"],
+                    "display_name": profile.get("display_name"),
+                    "username": profile.get("username"),
+                    "role_codes": profile.get("role_codes", []),
+                    "has_error": bool(row["error_kind"]),
+                    "topic_id": context.get("topic_id"),
+                    "level": context.get("level"),
+                    "mode": context.get("mode"),
+                    "day": day,
+                    "hour": hour,
+                    "weekday": weekday,
+                }
+            )
+        return result
+
+    def list_student_user_ids(self) -> set[str]:
+        """Return active users with a currently effective student role."""
+        with self._engine.connect() as c:
+            rows = c.execute(
+                text(
+                    "SELECT DISTINCT u.id "
+                    "FROM nlp_users u "
+                    "JOIN nlp_user_roles ur ON ur.user_id=u.id "
+                    "JOIN nlp_roles r ON r.id=ur.role_id "
+                    "WHERE u.status='active' AND u.deleted_at IS NULL "
+                    "AND r.code='student' AND r.status='active' "
+                    "AND (ur.expires_at IS NULL OR ur.expires_at>UTC_TIMESTAMP())"
+                )
+            ).all()
+        return {str(row[0]) for row in rows}
+
+
+
+    def guided_session_stats(self, *, workspace_id: str, since: str, limit: int = 10_000) -> list[dict[str, Any]]:
+        """Teacher read model: misconception counts per guided session (active + recent completed)."""
+        with self._engine.connect() as c:
+            rows = c.execute(
+                text(
+                    "SELECT user_id,topic_id,state_json FROM nlp_guided_sessions s "
+                    "JOIN nlp_users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL "
+                    "WHERE workspace_id=:w AND (completed_at>=:since OR completed_at IS NULL) "
+                    "AND EXISTS (SELECT 1 FROM nlp_user_roles ur "
+                    "JOIN nlp_roles r ON r.id=ur.role_id "
+                    "WHERE ur.user_id=s.user_id AND r.code='student' AND r.status='active' "
+                    "AND (ur.expires_at IS NULL OR ur.expires_at>UTC_TIMESTAMP())) "
+                    "ORDER BY s.created_at DESC LIMIT :limit"
+                ),
+                {"w": workspace_id, "since": since, "limit": min(max(1, limit), 10_000)},
+            ).mappings().all()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            state = self._json(row["state_json"] or {}) or {}
+            misconceptions = state.get("misconceptions") or []
+            result.append(
+                {
+                    "user_id": row["user_id"],
+                    "topic_id": row["topic_id"],
+                    "misconception_count": len(misconceptions) if isinstance(misconceptions, list) else 0,
+                }
+            )
+        return result
+
+    def latest_learning_state(self, session_id: str, *, exclude_turn_id: str | None = None):
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT learning_state_json FROM nlp_turns WHERE conversation_id=:session "
+                    "AND NOT (status='failed' AND COALESCE(error_kind,'')='turn_conflict') "
+                    "AND (reply_route IS NULL OR reply_route='study') "
+                    "AND (:exclude IS NULL OR id<>:exclude) "
+                    "ORDER BY created_at DESC,id DESC LIMIT 1"
+                ),
+                {"session": session_id, "exclude": exclude_turn_id},
+            ).mappings().first()
+        state = self._json(row["learning_state_json"]) if row else {}
+        return (
+            read_learning_context(state["context"]) if state.get("context") else None,
+            LearningProgress.model_validate(state["progress"]) if state.get("progress") else None,
+        )
+
+    @staticmethod
+    def _json(value: Any) -> Any:
+        return value if isinstance(value, (dict, list)) else (json.loads(value) if value else {})
+
+    def _guided(self, row: Any) -> dict[str, Any]:
+        state = self._json(row["state_json"])
+        return {"id": row["id"], "session_id": row["conversation_id"], "workspace_id": row["workspace_id"], "user_id": row["user_id"], "topic_id": row["topic_id"], "status": row["status"], "objective": row["objective"], "attempts": int(row["attempts"]), "guided_blueprint": self._json(row["blueprint_snapshot_json"]), "created_at": row["created_at"], "updated_at": row["updated_at"], "completed_at": row["completed_at"], **state}
+
+    def active_guided_session(self, *, session_id: str, topic_id: str):
+        with self._engine.connect() as c:
+            row = c.execute(text("SELECT * FROM nlp_guided_sessions WHERE conversation_id=:s AND topic_id=:t AND status='active' ORDER BY created_at DESC LIMIT 1"), {"s": session_id, "t": topic_id}).mappings().first()
+        return self._guided(row) if row else None
+
+    def start_or_resume_guided_session(self, *, session_id: str, workspace_id: str, user_id: str, topic_id: str, first_message: str, guided_blueprint=None):
+        with self._runtime_begin() as c:
+            row = c.execute(text("SELECT * FROM nlp_guided_sessions WHERE conversation_id=:s AND topic_id=:t AND status='active' ORDER BY created_at DESC LIMIT 1 FOR UPDATE"), {"s": session_id, "t": topic_id}).mappings().first()
+            if row:
+                state = self._json(row["state_json"])
+                state["learner_responses"] = [*state.get("learner_responses", []), first_message][:20]
+                c.execute(text("UPDATE nlp_guided_sessions SET attempts=attempts+1,state_json=:state WHERE id=:id"), {"id": row["id"], "state": json.dumps(state, ensure_ascii=False)})
+            else:
+                record_id = str(uuid.uuid4())
+                c.execute(text("INSERT INTO nlp_guided_sessions(id,conversation_id,workspace_id,user_id,topic_id,status,objective,attempts,state_json,blueprint_snapshot_json) VALUES(:id,:s,:w,:u,:t,'active',:objective,0,:state,:blueprint)"), {"id": record_id, "s": session_id, "w": workspace_id, "u": user_id, "t": topic_id, "objective": first_message, "state": json.dumps({"stage": "opening", "learner_responses": [], "known_concepts": [], "misconceptions": [], "last_question": ""}, ensure_ascii=False), "blueprint": json.dumps(guided_blueprint or {}, ensure_ascii=False)})
+        return self.active_guided_session(session_id=session_id, topic_id=topic_id) or {}
+
+    def advance_guided_session(self, guided_session_id: str, *, tutor_message: str, known_concepts: object = None, misconceptions: object = None, completed: bool = False):
+        known = [str(item)[:300] for item in known_concepts if str(item).strip()][:30] if isinstance(known_concepts, list) else []
+        mistakes = [str(item)[:300] for item in misconceptions if str(item).strip()][:20] if isinstance(misconceptions, list) else []
+        with self._runtime_begin() as c:
+            row = c.execute(text("SELECT state_json FROM nlp_guided_sessions WHERE id=:id AND status='active' FOR UPDATE"), {"id": guided_session_id}).mappings().first()
+            if row is None: return None
+            state = self._json(row["state_json"])
+            state.update({"stage": "completed" if completed else "awaiting_learner_response", "known_concepts": known, "misconceptions": mistakes, "last_question": tutor_message[:2000]})
+            c.execute(text("UPDATE nlp_guided_sessions SET status=:status,state_json=:state,completed_at=CASE WHEN :completed THEN UTC_TIMESTAMP(6) ELSE NULL END WHERE id=:id"), {"id": guided_session_id, "status": "completed" if completed else "active", "state": json.dumps(state, ensure_ascii=False), "completed": completed})
+    def update_turn_guided_status(self, turn_id: str, *, status: str) -> None:
+        with self._runtime_begin() as c:
+            turn = c.execute(text("SELECT user_id FROM nlp_turns WHERE id=:id FOR UPDATE"), {"id": turn_id}).mappings().first()
+            if turn is None:
+                raise KeyError(turn_id)
+            storage = SyncStorageQuota(c, owner_user_id=str(turn["user_id"]))
+            reservation = storage.reserve(
+                StorageBucket.CORE,
+                len(status.encode("utf-8")) + 128,
+                resource_type="turn_state",
+                resource_key=turn_id,
+            )
+            c.execute(text("UPDATE nlp_turns SET learning_state_json=JSON_SET(COALESCE(learning_state_json, JSON_OBJECT()), '$.guided_session_status', :status) WHERE id=:id"), {"id": turn_id, "status": status})
+            storage.finalize(reservation, reconcile=True)
+    def end_guided_sessions(self, *, session_id: str, status: str = "cancelled") -> int:
+        if status not in {"completed", "cancelled", "expired"}: raise ValueError("invalid guided session terminal status")
+        with self._runtime_begin() as c:
+            return c.execute(text("UPDATE nlp_guided_sessions SET status=:status,completed_at=UTC_TIMESTAMP(6) WHERE conversation_id=:s AND status='active'"), {"s": session_id, "status": status}).rowcount
+    def expire_guided_sessions(self, *, session_id: str, idle_minutes: int = 30) -> int:
+        with self._runtime_begin() as c:
+            return c.execute(text("UPDATE nlp_guided_sessions SET status='expired',completed_at=UTC_TIMESTAMP(6) WHERE conversation_id=:s AND status='active' AND updated_at < :cutoff"), {"s": session_id, "cutoff": _now() - timedelta(minutes=max(1, idle_minutes))}).rowcount
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    def get_user_settings(self, user_id: str):
+        with self._engine.connect() as c: row = c.execute(text("SELECT revision,preferences_json,updated_at FROM nlp_user_preferences WHERE user_id=:id"), {"id": user_id}).mappings().first()
+        return {"revision": int(row["revision"]), "settings": {k: v for k, v in self._json(row["preferences_json"]).items() if k == "default_workspace_id"}, "updated_at": row["updated_at"]} if row else {"revision": 0, "settings": {}, "updated_at": None}
+
+    def update_user_settings(self, user_id: str, changes: dict[str, Any]):
+        from server.modules.preferences.repository import update
+        if "default_workspace_id" in changes:
+            with self._runtime_begin() as c:
+                update(c, user_id, "default_workspace_id", changes["default_workspace_id"])
+        return self.get_user_settings(user_id)
+
+
+
+
+
+
+
+    def delete_session(self, session_id: str) -> None:
+        with self._runtime_begin() as c:
+            # Fence a concurrent summary commit on the same conversation row.
+            c.execute(text("SELECT id FROM nlp_conversations WHERE id=:s FOR UPDATE"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_conversation_context_summaries WHERE conversation_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_turn_events WHERE turn_id IN (SELECT id FROM nlp_turns WHERE conversation_id=:s)"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_turn_cancellations WHERE turn_id IN (SELECT id FROM nlp_turns WHERE conversation_id=:s)"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_tool_audits WHERE turn_id IN (SELECT id FROM nlp_turns WHERE conversation_id=:s)"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_tool_calls WHERE turn_id IN (SELECT id FROM nlp_turns WHERE conversation_id=:s)"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_conversation_transcripts WHERE session_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_agent_checkpoints WHERE session_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_memory_archives WHERE session_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_langgraph_checkpoints WHERE thread_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_langgraph_checkpoint_blobs WHERE thread_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_langgraph_checkpoint_writes WHERE thread_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_observability_records WHERE session_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_turns WHERE conversation_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_conversation_messages WHERE conversation_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_guided_sessions WHERE conversation_id=:s"), {"s": session_id})
+            c.execute(text("DELETE FROM nlp_exercise_sessions WHERE conversation_id=:s"), {"s": session_id})
+            c.execute(text("UPDATE nlp_conversations SET status='deleted', updated_at=UTC_TIMESTAMP(6) WHERE id=:s"), {"s": session_id})
+            c.execute(text(
+                "UPDATE nlp_user_files SET status='trashed', deleted_at=UTC_TIMESTAMP(6) "
+                "WHERE conversation_id=:s AND status='active'"
+            ), {"s": session_id})
+
+
+    def latest_event_sequence(self, turn_id: str) -> int:
+        with self._engine.connect() as c: return int(c.execute(text("SELECT COALESCE(MAX(sequence),0) FROM nlp_turn_events WHERE turn_id=:id"), {"id": turn_id}).scalar_one())
+    def recover_interrupted(self):
+        with self._runtime_begin() as c:
+            rows = c.execute(text("SELECT id FROM nlp_turns WHERE status IN ('accepted','running')")).scalars().all()
+            for turn_id in rows:
+                c.execute(text("UPDATE nlp_turns SET status='interrupted',error_kind='gateway_restart',error_message='Gateway restarted before the turn completed.',completed_at=UTC_TIMESTAMP(6) WHERE id=:id"), {"id": turn_id})
+        return [self.get_turn(turn_id) for turn_id in rows if self.get_turn(turn_id) is not None]
+    def prune_events(self, *, retention_days: int, max_events_per_session: int, now: datetime | None = None):
+        cutoff = (now or _now()) - timedelta(days=max(1, retention_days))
+        with self._runtime_begin() as c:
+            compacted = c.execute(text("DELETE e FROM nlp_turn_events e JOIN nlp_turns t ON t.id=e.turn_id WHERE e.created_at < :cutoff AND t.status IN ('completed','failed','cancelled','interrupted') AND e.event_type NOT IN ('message.completed','turn.completed','turn.failed','turn.cancelled')"), {"cutoff": cutoff}).rowcount
+            remaining = int(c.execute(text("SELECT COUNT(*) FROM nlp_turn_events")).scalar_one())
+        return {"compacted": int(compacted or 0), "capped": 0, "remaining": remaining}
+    def flush(self) -> None: return None
+    def health(self):
+        with self._engine.connect() as c: count = int(c.execute(text("SELECT COUNT(*) FROM nlp_turn_events")).scalar_one())
+        return {"database": "mysql", "durable_events": count}
+
+    # Normalized teaching read/write path. The compat projection is deliberately
+    # not consulted: catalog revision and entity rows are authoritative here.
+    def _ensure_workspace(self, connection: Any, workspace_id: str) -> None:
+        connection.execute(
+            text(
+                "INSERT IGNORE INTO nlp_workspaces(id,slug,name,status) "
+                "VALUES(:id,:slug,:name,'active')"
+            ),
+            {"id": workspace_id, "slug": workspace_id[:64], "name": workspace_id[:128]},
+        )
+
+    @staticmethod
+    def _json(value: Any) -> Any:
+        if isinstance(value, (dict, list)):
+            return value
+        return json.loads(value) if value else {}
+
+    def get_teaching_catalog(self, workspace_id: str):
+        with self._engine.connect() as connection:
+            catalog = connection.execute(
+                text("SELECT revision,updated_at FROM nlp_course_catalogs WHERE workspace_id=:workspace_id"),
+                {"workspace_id": workspace_id},
+            ).mappings().first()
+            if catalog is None:
+                return {
+                    "workspace_id": workspace_id,
+                    "revision": 0,
+                    "updated_at": None,
+                    "catalog": {
+                        "workspace_id": workspace_id,
+                        "topics": [],
+                        "guided_blueprints": [],
+                    },
+                }
+            topic_rows = connection.execute(
+                text("SELECT id,name,description,status,sort_order FROM nlp_course_topics WHERE workspace_id=:workspace_id ORDER BY sort_order,id"),
+                {"workspace_id": workspace_id},
+            ).mappings().all()
+            point_rows = connection.execute(
+                text("SELECT id,topic_id,name,markdown,status,sort_order FROM nlp_knowledge_points WHERE workspace_id=:workspace_id ORDER BY sort_order,id"),
+                {"workspace_id": workspace_id},
+            ).mappings().all()
+            points_by_topic: dict[str, list[dict[str, Any]]] = {}
+            for point in point_rows:
+                points_by_topic.setdefault(str(point["topic_id"]), []).append(
+                    {
+                        "id": point["id"], "name": point["name"], "markdown": point["markdown"],
+                        "status": point["status"], "sort_order": point["sort_order"],
+                    }
+                )
+            topics = [
+                {
+                    "id": row["id"], "name": row["name"], "description": row["description"],
+                    # ``sort_order`` is persisted for deterministic storage
+                    # ordering, but it is not part of the public CourseTopic
+                    # contract.  Keep the transport shape aligned with the
+                    # SQLite repository and the strict teacher schemas.
+                    "status": row["status"],
+                    "knowledge_points": points_by_topic.get(str(row["id"]), []),
+                }
+                for row in topic_rows
+            ]
+            blueprint_rows = connection.execute(
+                text("SELECT kind,payload_json FROM nlp_teaching_blueprints WHERE workspace_id=:workspace_id ORDER BY id"),
+                {"workspace_id": workspace_id},
+            ).mappings().all()
+        blueprints = {"guided": []}
+        for row in blueprint_rows:
+            blueprint = self._json(row["payload_json"])
+            # ``kind`` is the normalized table discriminator, not a public
+            # blueprint field.  Older payloads may not contain it, while newer
+            # writes store it for persistence queries; strip both forms at the
+            # repository boundary before Pydantic validation.
+            blueprint.pop("kind", None)
+            blueprints.get(str(row["kind"]), []).append(blueprint)
+        value = {
+            "workspace_id": workspace_id,
+            "topics": topics,
+            "guided_blueprints": blueprints["guided"],
+        }
+        return {"workspace_id": workspace_id, "revision": int(catalog["revision"]), "updated_at": catalog["updated_at"], "catalog": value}
+
+    def update_teaching_catalog(self, workspace_id: str, catalog: dict[str, Any]):
+        groups = {
+            "guided": list(catalog.get("guided_blueprints", [])),
+        }
+        with self._runtime_begin() as connection:
+            self._ensure_workspace(connection, workspace_id)
+            row = connection.execute(
+                text("SELECT revision FROM nlp_course_catalogs WHERE workspace_id=:workspace_id FOR UPDATE"),
+                {"workspace_id": workspace_id},
+            ).mappings().first()
+            revision = int(row["revision"]) + 1 if row else 1
+            if row is None:
+                connection.execute(
+                    text("INSERT INTO nlp_course_catalogs(workspace_id,revision) VALUES(:workspace_id,:revision)"),
+                    {"workspace_id": workspace_id, "revision": revision},
+                )
+            else:
+                connection.execute(
+                    text("UPDATE nlp_course_catalogs SET revision=:revision WHERE workspace_id=:workspace_id"),
+                    {"workspace_id": workspace_id, "revision": revision},
+                )
+            connection.execute(text("DELETE FROM nlp_teaching_blueprints WHERE workspace_id=:workspace_id AND kind='guided'"), {"workspace_id": workspace_id})
+            connection.execute(text("DELETE FROM nlp_course_topics WHERE workspace_id=:workspace_id"), {"workspace_id": workspace_id})
+            for topic_order, topic in enumerate(catalog.get("topics", [])):
+                topic_id = str(topic["id"])
+                connection.execute(
+                    text("INSERT INTO nlp_course_topics(id,workspace_id,name,description,status,sort_order) VALUES(:id,:workspace_id,:name,:description,:status,:sort_order)"),
+                    {"id": topic_id, "workspace_id": workspace_id, "name": str(topic.get("name", "")), "description": str(topic.get("description", "")), "status": str(topic.get("status", "enabled")), "sort_order": int(topic.get("sort_order", topic_order))},
+                )
+                for point_order, point in enumerate(topic.get("knowledge_points", [])):
+                    connection.execute(
+                        text("INSERT INTO nlp_knowledge_points(id,workspace_id,topic_id,name,markdown,status,sort_order) VALUES(:id,:workspace_id,:topic_id,:name,:markdown,:status,:sort_order)"),
+                        {"id": str(point["id"]), "workspace_id": workspace_id, "topic_id": topic_id, "name": str(point.get("name", "")), "markdown": str(point.get("markdown", "")), "status": str(point.get("status", "enabled")), "sort_order": int(point.get("sort_order", point_order))},
+                    )
+            for kind, blueprints in groups.items():
+                for blueprint in blueprints:
+                    connection.execute(
+                        text("INSERT INTO nlp_teaching_blueprints(id,workspace_id,kind,topic_id,knowledge_point_id,status,payload_json,revision) VALUES(:id,:workspace_id,:kind,:topic_id,:knowledge_point_id,:status,:payload_json,:revision)"),
+                        {"id": str(blueprint["id"]), "workspace_id": workspace_id, "kind": kind, "topic_id": str(blueprint["topic_id"]), "knowledge_point_id": blueprint.get("knowledge_point_id"), "status": str(blueprint.get("status", "draft")), "payload_json": json.dumps({**blueprint, "kind": kind}, ensure_ascii=False), "revision": int(blueprint.get("revision", 0))},
+                    )
+        result = self.get_teaching_catalog(workspace_id)
+        result["revision"] = revision
+        return result
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    def teaching_topic(self, workspace_id: str, topic_id: str):
+        catalog = self.get_teaching_catalog(workspace_id)["catalog"]
+        topic = next((item for item in catalog["topics"] if item["id"] == topic_id and item.get("status", "enabled") == "enabled"), None)
+        if topic is None:
+            return None
+        points = [item for item in topic["knowledge_points"] if item.get("status", "enabled") == "enabled"]
+        if sum(len(str(item.get("markdown") or item.get("name") or "")) for item in points) > self.knowledge_point_prompt_budget:
+            raise TeachingConfigurationError(f"主题“{topic_id}”的知识点内容超过提示词预算")
+        return {"id": topic_id, "name": topic.get("name", topic_id), "description": topic.get("description", ""), "knowledge_points": points}
+
+    def select_guided_blueprint(self, *, workspace_id: str, topic_id: str):
+        return next((item for item in self.get_teaching_catalog(workspace_id)["catalog"]["guided_blueprints"] if item.get("topic_id") == topic_id and item.get("status", "enabled") == "enabled"), None)
+
+    def close(self) -> None:
+        if self.quota_service is not None:
+            self.quota_service.close()
+        self._engine.dispose()

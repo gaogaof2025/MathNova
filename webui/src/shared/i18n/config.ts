@@ -1,4 +1,3 @@
-export const LOCALE_STORAGE_KEY = "pro-nlp.locale";
 
 export const supportedLocales = [
   { code: "zh-CN", label: "Chinese (Simplified)", nativeLabel: "简体中文" },
@@ -20,6 +19,7 @@ export function normalizeLocale(input: string | null | undefined): SupportedLoca
   return supportedLocales.find((locale) => locale.code === lower.split("-")[0])?.code ?? defaultLocale;
 }
 
-export function persistLocale(locale: SupportedLocale) { try { localStorage.setItem(LOCALE_STORAGE_KEY, locale); } catch { /* storage is optional */ } }
-export function resolveInitialLocale() { try { return normalizeLocale(localStorage.getItem(LOCALE_STORAGE_KEY) ?? navigator.language); } catch { return defaultLocale; } }
+export function resolveInitialLocale() {
+  return typeof navigator === "undefined" ? defaultLocale : normalizeLocale(navigator.language);
+}
 export function localeOption(locale: SupportedLocale) { return supportedLocales.find((item) => item.code === locale) ?? supportedLocales[0]; }

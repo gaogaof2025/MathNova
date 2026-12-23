@@ -9,10 +9,10 @@ from typing import Any, Callable, Mapping
 from alembic import command
 from alembic.config import Config
 
-from configs.settings import BASE_DIR, settings
-from core.model_runtime.contracts import ModelRuntimeConfig
-from core.runtime_config import load_runtime_config
-from server.quota.bootstrap import (
+from server.infrastructure.config.settings import BASE_DIR, settings
+from server.runtime.models.contracts import ModelRuntimeConfig
+from server.infrastructure.config.runtime import load_runtime_config
+from server.modules.quota.bootstrap import (
     install_builtin_pricing_catalog,
     validate_pricing_coverage,
 )

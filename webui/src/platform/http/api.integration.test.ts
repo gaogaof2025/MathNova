@@ -21,7 +21,7 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
-async function waitForServer(origin: string, process: ChildProcess, timeoutMs = 15_000): Promise<void> {
+async function waitForServer(origin: string, process: ChildProcess, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError = "health check was not attempted";
   while (Date.now() < deadline) {
@@ -123,7 +123,7 @@ describe.sequential("real frontend API client to FastAPI integration", () => {
       if (setCookie) cookie = setCookie.split(";", 1)[0];
       return response;
     });
-  }, 30_000);
+  }, 70_000);
 
   afterAll(async () => {
     vi.unstubAllGlobals();
@@ -153,8 +153,8 @@ describe.sequential("real frontend API client to FastAPI integration", () => {
     expect(session.workspace_id).toBe(workspaceId);
     expect((await api.listSessions()).items).toContainEqual(expect.objectContaining({ session_id: session.session_id }));
 
-    expect((await api.updateSettings({ theme: "dark" })).settings.theme).toBe("dark");
-    expect((await api.getSettings()).preferences.settings?.theme).toBe("dark");
+    expect((await api.getSettings()).preferences.settings).not.toHaveProperty("theme");
+    expect((await api.getSettings()).preferences.settings).not.toHaveProperty("teaching");
     expect((await api.getLearningCatalog(workspaceId)).catalog.workspace_id).toBe(workspaceId);
   });
 

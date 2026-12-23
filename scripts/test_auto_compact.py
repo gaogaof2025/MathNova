@@ -9,12 +9,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import uuid
 import asyncio
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-from server.agent.compression.auto_compact import (
+from server.runtime.context.compression.auto_compact import (
     AUTOCOMPACT_THRESHOLD,
     autocompact_if_needed,
 )
 
-import server.agent.compression.auto_compact as ac_module
+import server.runtime.context.compression.auto_compact as ac_module
 
 
 async def mock_generate_global_summary(msgs):

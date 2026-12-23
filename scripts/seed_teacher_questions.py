@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import create_engine, text
 
-from configs.settings import settings
+from server.infrastructure.config.settings import settings
 
 
 TARGET_WORKSPACE = "a99241e8-6094-42d8-bf81-911bf1a02c89"
@@ -127,7 +127,7 @@ def build_turn_plan(today: date, workspace_id: str, user_ids: list[str]) -> tupl
     ]
     hours = (8, 8, 9, 9, 10, 10, 11, 12, 13, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 21, 22, 23)
     levels = ("beginner", "intermediate", "advanced")
-    modes = ("explain", "practice", "socratic", "review")
+    modes = ("explain", "socratic")
     topic_weights = (
         (31, 25, 21, 8, 5),
         (29, 28, 24, 9, 6),

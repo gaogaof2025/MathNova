@@ -35,12 +35,14 @@ describe("StudentSocket", () => {
     expect(instance.sent).toEqual([]);
     instance.onmessage?.({ data: JSON.stringify({ v: "1", type: "connection.ready", timestamp: new Date().toISOString(), payload: {} }) });
     client.sendChat("session_1", "hello", "request_1", {
-      topic: "Transformer", level: "intermediate", mode: "practice",
-    }, "qwen", undefined, false);
+      topic: "Transformer", level: "intermediate", mode: "explain",
+    });
 
     const frames = instance.sent.map((value) => JSON.parse(value) as { type: string; v: string; payload: Record<string, unknown> });
     expect(frames[0]).toMatchObject({ v: "1", type: "session.subscribe", payload: { session_id: "session_1" } });
-    expect(frames[1]).toMatchObject({ v: "1", type: "chat.send", payload: { session_id: "session_1", content: "hello", idempotency_key: "request_1", model_profile: "qwen", thinking_enabled: false, learning_context: { topic: "Transformer", level: "intermediate", mode: "practice" } } });
+    expect(frames[1].payload).not.toHaveProperty("model_profile");
+    expect(frames[1].payload).not.toHaveProperty("thinking_enabled");
+    expect(frames[1]).toMatchObject({ v: "1", type: "chat.send", payload: { session_id: "session_1", content: "hello", idempotency_key: "request_1", learning_context: { topic: "Transformer", level: "intermediate", mode: "explain" } } });
     client.close();
   });
 
@@ -86,7 +88,6 @@ describe("StudentSocket", () => {
       "session_1",
       "hello",
       "request_1",
-      undefined,
       undefined,
       [{ file_name: "safe-image.png" }],
     );
@@ -141,7 +142,7 @@ describe("StudentSocket", () => {
     await Promise.resolve();
     instances[0].open();
     instances[0].onmessage?.({ data: JSON.stringify({ v: "1", type: "connection.ready", timestamp: new Date().toISOString(), payload: {} }) });
-    client.sendChat("session_att", "check picture", "req_att", undefined, undefined, [{ file_name: "test.png" }]);
+    client.sendChat("session_att", "check picture", "req_att", undefined, [{ file_name: "test.png" }]);
 
     const frames = instances[0].sent.map((value) => JSON.parse(value) as { type: string; payload: Record<string, unknown> });
     expect(frames[1]).toMatchObject({

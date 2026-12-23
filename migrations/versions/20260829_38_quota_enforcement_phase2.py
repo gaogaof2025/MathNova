@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from server.quota.models import (
+from server.modules.quota.models import (
     PolicyBindingModel,
     QuotaBucketModel,
     QuotaLedgerEntryModel,

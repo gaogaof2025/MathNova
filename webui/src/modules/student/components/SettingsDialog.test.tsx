@@ -11,7 +11,6 @@ const settings: UserSettings = {
   locale: "zh-CN",
   show_reasoning: true,
   stream_render_interval_ms: 30,
-  model_profile: "deepseek",
   default_workspace_id: "default",
 };
 
@@ -49,7 +48,7 @@ describe("SettingsDialog", () => {
     render(<SettingsDialog {...baseProps} onChange={onChange} />);
 
     fireEvent.click(screen.getByRole("button", { name: "对话与流式" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /启用思考过程/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /显示思考过程/ }));
     fireEvent.change(screen.getByRole("combobox", { name: /流式渲染节奏/ }), { target: { value: "80" } });
 
     expect(onChange).toHaveBeenNthCalledWith(1, { show_reasoning: false });

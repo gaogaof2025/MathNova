@@ -5,7 +5,7 @@ Revises: 20260801_06
 """
 from alembic import op
 
-from server.infrastructure.mysql.models import (
+from server.infrastructure.database.mysql.models import (
     LangGraphCheckpointBlobModel,
     LangGraphCheckpointModel,
     LangGraphCheckpointWriteModel,

@@ -35,7 +35,7 @@ describe("student authentication gate", () => {
     expect(screen.getByText("Explore Mathematics. Inspire Intelligence.")).toBeVisible();
     expect(screen.getByText("探索数学之美，启迪智慧思维。")).toBeVisible();
     expect(screen.getByLabelText("学习问题")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "NLP 学习平台" })).not.toBeInTheDocument();
+    expect(screen.queryByText("登录后可开始学习")).not.toBeInTheDocument();
     const slogan = screen.getByText("打造专属你的AI数学导师");
     expect(slogan.closest("footer")).toBe(screen.getByRole("main").lastElementChild);
     expect(slogan.previousElementSibling).toHaveAttribute("src", tutorLogo);
@@ -49,7 +49,7 @@ describe("student authentication gate", () => {
     fireEvent.change(input, { target: { value: "解释 Attention" } });
     screen.getByRole("button", { name: "发送" }).click();
 
-    expect(await screen.findByRole("heading", { name: "登录 Nova" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "登录 MathNova" })).toBeVisible();
   });
 
   it("moves the guest shell into the authenticated workspace after dialog login", async () => {
@@ -65,9 +65,9 @@ describe("student authentication gate", () => {
     const input = await screen.findByLabelText("学习问题");
     fireEvent.change(input, { target: { value: "解释 Attention" } });
     screen.getByRole("button", { name: "发送" }).click();
-    await screen.findByRole("heading", { name: "登录 Nova" });
+    await screen.findByRole("heading", { name: "登录 MathNova" });
 
-    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "user-1" } });
+    fireEvent.change(screen.getByLabelText("学生 ID"), { target: { value: "user-1" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "password" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "我已阅读并同意用户协议和隐私政策" }));
     screen.getByRole("button", { name: "登录并继续" }).click();

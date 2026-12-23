@@ -18,10 +18,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from core.tool_config import load_agent_runtime_config
-from server.tools.academic.contracts import AcademicSearchInput
-from server.tools.academic.runtime import create_academic_redis_store
-from server.tools.academic.service import AcademicSearchService
+from server.runtime.tools.registry.config import load_agent_runtime_config
+from server.runtime.tools.academic.contracts import AcademicSearchInput
+from server.runtime.tools.academic.runtime import create_academic_redis_store
+from server.runtime.tools.academic.service import AcademicSearchService
 
 
 async def run_smoke(

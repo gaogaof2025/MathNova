@@ -12,10 +12,10 @@ import asyncio
 
 from sqlalchemy import func, select
 
-from configs.settings import settings
-from server.infrastructure.mysql import MySQLRuntime
-from server.infrastructure.mysql.models import RoleModel, UserModel, UserRoleModel
-from server.rbac.service import rbac_service
+from server.infrastructure.config.settings import settings
+from server.infrastructure.database.mysql import MySQLRuntime
+from server.infrastructure.database.mysql.models import RoleModel, UserModel, UserRoleModel
+from server.modules.permissions.service import rbac_service
 
 
 async def bootstrap(username: str) -> None:

@@ -1,4 +1,4 @@
-from server.agent.session_storage import TranscriptMessage
+from server.modules.sessions.transcripts import TranscriptMessage
 
 
 def test_transcript_message_round_trip():

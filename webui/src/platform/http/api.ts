@@ -200,7 +200,7 @@ export const api = {
   cancelTurn: (turnId: string) =>
     request<TurnRecord>(`/chat/turns/${encodeURIComponent(turnId)}/cancel`, { method: "POST" }),
   getSettings: () => request<{ preferences: { settings?: Partial<UserSettings> }; runtime: SettingsRuntime }>("/settings"),
-  updateSettings: (settings: Partial<UserSettings>) =>
+  updateSettings: (settings: Pick<UserSettings, "default_workspace_id">) =>
     request<{ settings: Partial<UserSettings> }>("/settings", {
       method: "PATCH",
       body: JSON.stringify(settings),
@@ -354,17 +354,10 @@ export const api = {
   // ---------------------------------------------------------------------------
   // Registration (public)
   // ---------------------------------------------------------------------------
-  getCaptcha: () =>
-    request<{ captcha_id: string; image: string }>("/auth/captcha"),
-  register: (data: { email: string; email_code: string; password: string; display_name?: string; captcha_id: string; captcha_code: string }) =>
-    request<UserProfile>("/auth/register", {
+  register: (data: { username: string; password: string; display_name?: string }) =>
+    request<{ message: string; user_id: string; username: string; display_name: string }>("/auth/register", {
       method: "POST",
       body: JSON.stringify(data),
-    }),
-  sendEmailCode: (email: string, captchaId: string, captchaCode: string) =>
-    request<{ message: string }>("/auth/email/send", {
-      method: "POST",
-      body: JSON.stringify({ email, captcha_id: captchaId, captcha_code: captchaCode }),
     }),
 
   // ---------------------------------------------------------------------------

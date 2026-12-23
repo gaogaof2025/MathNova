@@ -117,6 +117,14 @@ models:
     max_output_tokens: 384000
     capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true}
 
+  qwen3.8-flash:
+    provider: qwen
+    model_id: qwen3.8-flash
+    pricing_key: qwen/qwen3.8-flash
+    context_window_tokens: 1000000
+    max_output_tokens: 131072
+    capabilities: {streaming: true, tool_calls: true, thinking: true, cache_usage: true, json_mode: true, structured_output: true}
+
   qwen3.8-max:
     provider: qwen
     model_id: qwen3.8-max
@@ -199,7 +207,7 @@ model_presets:
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
 
   utility-flash:
-    model: deepseek-v4-flash
+    model: qwen3.8-flash
     thinking: {enabled: false, effort: none}
     generation: {max_output_tokens: 12000, temperature: 0.1}
     timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
@@ -207,7 +215,7 @@ model_presets:
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
 
   conversation-summary:
-    model: deepseek-v4-flash
+    model: qwen3.8-flash
     thinking: {enabled: false, effort: none}
     generation: {max_output_tokens: 512, temperature: 0.3}
     timeouts: {connect_s: 5, first_token_s: 10, stream_idle_s: 10, total_s: 15}
@@ -230,14 +238,6 @@ model_presets:
     retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
 
-  utility-kimi:
-    model: kimi-k2.6
-    thinking: {enabled: false, effort: none}
-    generation: {max_output_tokens: 12000}
-    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
-    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
-    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
-
   coordinator-glm:
     model: glm-5.3
     thinking: {enabled: true, effort: max}
@@ -251,14 +251,6 @@ model_presets:
     thinking: {enabled: true, effort: high}
     generation: {max_output_tokens: 24000}
     timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
-    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
-    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
-
-  utility-glm:
-    model: glm-5.2
-    thinking: {enabled: false, effort: none}
-    generation: {max_output_tokens: 12000, temperature: 0.1}
-    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
     retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
 
@@ -285,14 +277,6 @@ model_presets:
     native_search: {enabled: true, forced: true, strategy: turbo}
     timeouts: {connect_s: 10, first_token_s: 120, stream_idle_s: 60, total_s: 360}
     retry: {max_attempts: 1, base_delay_s: 0, max_delay_s: 0, jitter: none}
-    circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
-
-  utility-qwen-plus:
-    model: qwen3.7-plus
-    thinking: {enabled: false, effort: none}
-    generation: {max_output_tokens: 8000, temperature: 0.1}
-    timeouts: {connect_s: 10, first_token_s: 90, stream_idle_s: 45, total_s: 240}
-    retry: {max_attempts: 3, base_delay_s: 1, max_delay_s: 12, jitter: full}
     circuit_breaker: {failure_threshold: 5, cooldown_s: 60}
 
   vision-qwen-plus:
@@ -333,22 +317,41 @@ model_profiles:
     provider: qwen
     coordinator: coordinator-qwen-max
     worker: worker-qwen-plus
-    utility: utility-qwen-plus
+    utility: utility-flash
   kimi:
     label: Kimi
     provider: kimi
     coordinator: coordinator-kimi
     worker: worker-kimi
-    utility: utility-kimi
+    utility: utility-flash
   glm:
     label: GLM
     provider: glm
     coordinator: coordinator-glm
     worker: worker-glm
-    utility: utility-glm
+    utility: utility-flash
 
-# Local memory stays under one root (.data/memory) and is internally scoped by
-# workspace/user/session. Durable Markdown is injected directly; no vector RAG.
+personalization:
+  enabled: true
+  extraction_limit: 5
+  retrieval_candidates: 20
+  similarity_threshold: 0.42
+  top_k: 3
+  merge_threshold: 0.78
+  merge_candidates: 3
+  evidence_window: 10
+  evidence_count: 3
+  confidence: 0.8
+  capacity: 200
+  reflection_count: 20
+  reflection_days: 7
+  reflection_group: 5
+  extract_tokens: 2048
+  gate_tokens: 256
+  merge_tokens: 512
+  reflect_tokens: 1024
+
+# Session archives and legacy curator.
 memory:
   enabled: true
   max_injection_tokens: 6000
@@ -356,7 +359,7 @@ memory:
   recent_archive_tokens: 2000
   curate_after_archives: 8
 
-# Prompt templates are Markdown assets under core/prompt_runtime/templates.
+# Prompt templates are Markdown assets under server/runtime/prompts/templates.
 # Pin a version here when a versioned template (for example coordinator.v2.md)
 # is introduced; undeclared or missing template variables fail before an LLM call.
 prompts:
@@ -416,7 +419,7 @@ tools:
         - worker.manage
   custom:
     modules:
-      - core.nlp_tools
+      - server.runtime.tools.nlp.tools
     entrypoint_group: nlp_agent.tools
     manifests: {}
     # 自定义 NLP 工具建议在模块内声明 TOOL_MANIFEST；也可在此集中声明：

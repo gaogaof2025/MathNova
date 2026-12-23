@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from server.quota.models import QuotaAdjustmentModel, QuotaGrantModel
+from server.modules.quota.models import QuotaAdjustmentModel, QuotaGrantModel
 
 
 revision = "20260830_40_quota_phase3"
