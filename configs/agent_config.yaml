@@ -543,6 +543,7 @@ worker_profiles:
 
 # Sampling settings for individual auxiliary requests.
 utility_task_temperatures:
+  security_detection: 0.1
   casual_chat: 0.8
   emotional_support: 0.6
   intent_classification: 0.1
@@ -555,3 +556,8 @@ utility_task_temperatures:
   memory_reflection: 0.1
   mastery_assessment: 0.1
   mind_map: 0.1
+
+security:
+  timeout_s: 8
+  max_scan_chars: 200000
+  version: 1

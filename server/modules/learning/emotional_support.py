@@ -442,7 +442,12 @@ async def _generate_support(state: _SupportGraphState) -> SupportResult:
             if output.safety_route:
                 decision = RouteDecision(route=output.safety_route, safety_kind=output.safety_kind)
                 return SupportResult(safety_reply(decision, text, history), decision)
-            return SupportResult(_approved_reply(output.reply), RouteDecision(route=ReplyRoute.SUPPORT))
+            from server.runtime.security.output_guard import check_output, protected_prompt_fragments
+            reply = _approved_reply(output.reply)
+            await check_output(reply, protected_prompt_fragments(
+                [SystemMessage(content=global_prompt_runtime.render("emotion.support"))]
+            ))
+            return SupportResult(reply, RouteDecision(route=ReplyRoute.SUPPORT))
         except Exception as exc:
             # Never log raw model output, conversation history or validation inputs.
             reason = str(exc) if isinstance(exc, _ReplyRejected) else type(exc).__name__

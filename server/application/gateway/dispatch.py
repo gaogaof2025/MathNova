@@ -44,6 +44,7 @@ class TurnTask:
     emotion_history: tuple[SupportTurn, ...] = ()
     safety_hint: RouteDecision | None = None
     conversation_history: ConversationHistory | None = None
+    security_version: int = 0
 
 
 class TurnDispatcher(Protocol):

@@ -112,9 +112,12 @@ class Retrieval:
             except (EmbeddingError, SQLAlchemyError) as error:
                 logger.info("Learning document vector retrieval unavailable (%s)", type(error).__name__)
         lexical = await asyncio.to_thread(self.repo.keywords, scope, keywords, BRANCH_LIMIT) if has_keywords else []
-        return fuse(dense, lexical)
+        from server.runtime.security.document_guard import filter_candidates
+        return await filter_candidates(fuse(dense, lexical))
 
     async def rank(self, query, candidates):
+        from server.runtime.security.document_guard import filter_candidates
+        candidates = await filter_candidates(candidates)
         if not candidates:
             return "no_candidates", []
 
@@ -137,7 +140,11 @@ class Retrieval:
 def pack_results(ranked, turn_id):
     results = []
     remaining = RESULT_TOKEN_LIMIT
+    from server.runtime.security.document_guard import document_verdict
+    from server.runtime.security.rules import Verdict
     for hit, score in ranked:
+        if document_verdict(hit.filename, hit.heading_path, hit.content) == Verdict.BLOCKED:
+            continue
         if score < MIN_SCORE:
             continue
         cost = rough_token_count_estimation(hit.content)

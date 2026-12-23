@@ -42,6 +42,7 @@ class EmbeddingRepository:
                     SELECT id FROM rag_index_versions
                     WHERE status='ready' AND chunk_count>0
                         AND embedding_status IN ('queued','processing') AND embedding_due_at<=now()
+                        AND NOT EXISTS (SELECT 1 FROM rag_chunks c WHERE c.version_id=rag_index_versions.id AND c.security_version=0)
                     ORDER BY embedding_due_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 RETURNING id, embedding_lease, embedding_attempts
@@ -53,7 +54,7 @@ class EmbeddingRepository:
             rows = conn.execute(text("""
                 SELECT c.ordinal, c.content
                 FROM rag_chunks c JOIN rag_index_versions v ON v.id=c.version_id
-                WHERE c.version_id=:id AND v.status='ready' AND v.embedding_lease=:lease
+                WHERE c.version_id=:id AND v.status='ready' AND v.embedding_lease=:lease AND c.security_version=1
                     AND NOT EXISTS (
                         SELECT 1 FROM rag_chunk_embeddings e
                         WHERE e.version_id=c.version_id AND e.ordinal=c.ordinal AND e.model=:model

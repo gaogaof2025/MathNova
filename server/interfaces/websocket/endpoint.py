@@ -544,6 +544,9 @@ def _command_error(error: Exception) -> tuple[str, str, dict[str, Any]]:
         return "invalid_command", str(error), {}
     if isinstance(error, FileNotFoundError):
         return "not_found", str(error), {}
+    from server.runtime.security.input_guard import InputBlocked
+    if isinstance(error, InputBlocked):
+        return "security_rejected", str(error), {}
     if isinstance(error, PermissionError):
         return "forbidden", "resource access is forbidden", {}
     if isinstance(error, EmotionalSafetyNotice):

@@ -204,7 +204,24 @@ class RagRepository:
                      message=message, status="queued" if retry else "failed",
                      delay=5 * 2 ** min(job.attempts, 5))
 
-    def publish(self, job, chunks, image_failures):
+    def publish(self, job, chunks, image_failures, *, approved=None):
+        from server.runtime.security.document_guard import document_digest, document_verdict
+        from server.runtime.security.rules import Verdict
+
+        # The parser supplies content-bound approvals. Other callers may only
+        # publish material that passes the deterministic checks.
+        safe = []
+        rejected = []
+        for chunk in chunks:
+            digest = document_digest(job.doc.filename, chunk.heading_path, chunk.content)
+            verdict = document_verdict(job.doc.filename, chunk.heading_path, chunk.content)
+            if verdict != Verdict.BLOCKED and (
+                digest in approved if approved is not None else verdict == Verdict.CLEAR
+            ):
+                safe.append(chunk)
+            else:
+                rejected.append((chunk.ordinal, digest))
+        chunks = safe
         with self.engine.begin() as conn:
             if not conn.execute(text("""
                 UPDATE rag_index_versions SET lease=NULL,status='ready',error=NULL,
@@ -215,16 +232,79 @@ class RagRepository:
             """), {**job.params, "size": len(chunks), "failures": image_failures}).rowcount:
                 raise LostClaim()
             conn.execute(text("DELETE FROM rag_chunks WHERE version_id=:id"), {"id": job.id})
+            conn.execute(text("DELETE FROM rag_security_quarantine WHERE version_id=:id"), {"id": job.id})
+            if rejected:
+                conn.execute(text("""
+                    INSERT INTO rag_security_quarantine(version_id, ordinal, content_hash, reason)
+                    VALUES(:id,:ordinal,:digest,'security_rejected')
+                """), [{"id": job.id, "ordinal": ordinal, "digest": digest} for ordinal, digest in rejected])
             insert = text(f"""
                 INSERT INTO rag_chunks(version_id,ordinal,content,token_count,heading_path,line_start,
-                                       line_end,page_start,page_end,images,search_vector)
+                                       line_end,page_start,page_end,images,search_vector,security_version)
                 VALUES(:version_id,:ordinal,:content,:token_count,:heading_path,:line_start,
-                       :line_end,:page_start,:page_end,:images,{TEXT_VECTOR_SQL})
+                       :line_end,:page_start,:page_end,:images,{TEXT_VECTOR_SQL},1)
             """)
             for start in range(0, len(chunks), 250):
                 conn.execute(insert, [dict(version_id=job.id, **asdict(c),
                                            **index_terms(job.doc.filename, c.heading_path, c.content))
                                       for c in chunks[start:start + 250]])
+
+    def pending_security(self, limit=24):
+        with self.engine.connect() as conn:
+            return conn.execute(text("""
+                SELECT c.version_id,c.ordinal,c.content,c.heading_path,d.filename
+                FROM rag_chunks c JOIN rag_index_versions v ON v.id=c.version_id
+                JOIN rag_documents d ON d.id=v.document_id
+                WHERE c.security_version=0 AND v.status='ready' AND d.status='stored'
+                ORDER BY c.version_id,c.ordinal LIMIT :limit
+            """), {"limit": limit}).mappings().all()
+
+    def finish_security(self, row, approved):
+        from server.runtime.security.document_guard import document_digest
+        with self.engine.begin() as conn:
+            params = {"id": row["version_id"], "ordinal": row["ordinal"]}
+            if not conn.execute(text("""
+                SELECT id FROM rag_index_versions WHERE id=:id AND status='ready' FOR UPDATE
+            """), params).scalar_one_or_none():
+                return
+            current = conn.execute(text("""
+                SELECT c.content,c.heading_path,d.filename FROM rag_chunks c
+                JOIN rag_index_versions v ON v.id=c.version_id
+                JOIN rag_documents d ON d.id=v.document_id
+                WHERE c.version_id=:id AND c.ordinal=:ordinal AND c.security_version=0
+                FOR UPDATE OF c
+            """), params).mappings().one_or_none()
+            if current is None:
+                return
+            digest = document_digest(row["filename"], row["heading_path"], row["content"])
+            if digest != document_digest(current["filename"], current["heading_path"], current["content"]):
+                return
+            if approved:
+                conn.execute(text("""
+                    UPDATE rag_chunks SET security_version=1 WHERE version_id=:id AND ordinal=:ordinal
+                """), params)
+            else:
+                conn.execute(text("""
+                    INSERT INTO rag_security_quarantine(version_id,ordinal,content_hash,reason)
+                    VALUES(:id,:ordinal,:digest,'security_rejected')
+                    ON CONFLICT(version_id,ordinal) DO NOTHING
+                """), {**params, "digest": digest})
+                conn.execute(text("DELETE FROM rag_chunk_embeddings WHERE version_id=:id AND ordinal=:ordinal"), params)
+                conn.execute(text("DELETE FROM rag_chunks WHERE version_id=:id AND ordinal=:ordinal"), params)
+            if not conn.execute(text("""
+                SELECT EXISTS(SELECT 1 FROM rag_chunks WHERE version_id=:id AND security_version=0)
+            """), params).scalar_one():
+                conn.execute(text("""
+                    UPDATE rag_index_versions SET
+                       chunk_count=(SELECT count(*) FROM rag_chunks WHERE version_id=:id),
+                       embedding_count=(SELECT count(*) FROM rag_chunk_embeddings WHERE version_id=:id),
+                       embedding_status=CASE WHEN
+                           (SELECT count(*) FROM rag_chunks WHERE version_id=:id)=
+                           (SELECT count(*) FROM rag_chunk_embeddings WHERE version_id=:id)
+                           THEN 'ready' ELSE 'queued' END,
+                       embedding_due_at=now(), embedding_lease=NULL
+                    WHERE id=:id
+                """), params)
 
     def statuses(self, document_ids, *, include_embedding=False):
         if not document_ids:

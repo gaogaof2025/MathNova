@@ -100,7 +100,29 @@ class Ingestion:
             if not chunks:
                 raise ParseError("文档没有可供分块的正文")
             check()
-            self.jobs.publish(job, chunks, failures)
+            from server.runtime.security.document_guard import approve_document, document_digest, document_verdict
+            from server.runtime.security.rules import Verdict
+            approved = set()
+            for chunk in chunks:
+                check()
+                verdict = document_verdict(doc.filename, chunk.heading_path, chunk.content)
+                safe = verdict == Verdict.CLEAR
+                if verdict == Verdict.SUSPICIOUS:
+                    request = approve_document(doc.filename, chunk.heading_path, chunk.content)
+                    if loop is None:
+                        safe = asyncio.run(request)
+                    else:
+                        future = asyncio.run_coroutine_threadsafe(request, loop)
+                        try:
+                            safe = future.result(timeout=35)
+                        except Exception:
+                            future.cancel()
+                            safe = False
+                digest = document_digest(doc.filename, chunk.heading_path, chunk.content)
+                if safe:
+                    approved.add(digest)
+            check()
+            self.jobs.publish(job, chunks, failures, approved=approved)
         except LostClaim:
             return
         except Exception as error:
@@ -116,6 +138,13 @@ class Ingestion:
         loop = asyncio.get_running_loop()
         while not stop.is_set():
             try:
+                from server.runtime.security.document_guard import approve_document
+                pending = await asyncio.to_thread(self.jobs.pending_security)
+                for row in pending:
+                    if stop.is_set():
+                        break
+                    safe = await approve_document(row["filename"], row["heading_path"], row["content"])
+                    await asyncio.to_thread(self.jobs.finish_security, row, safe)
                 job = await asyncio.to_thread(self.jobs.claim)
                 if job:
                     interrupted = Event()

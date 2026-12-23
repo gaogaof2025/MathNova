@@ -108,6 +108,8 @@ async def run_worker() -> None:
         if executor is not None:
             executor.mark_activity(turn_id, event_type)
         execution_context = current_turn_execution_context()
+        if event_type == GatewayEventType.MESSAGE_DELTA:
+            payload = {"delta": "", "background": bool(payload.get("background"))}
         event_arguments: dict[str, Any] = {
             "turn_id": turn_id,
             "session_id": session_id,

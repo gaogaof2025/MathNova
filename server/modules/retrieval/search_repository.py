@@ -17,6 +17,7 @@ _JOIN = """
 _SCOPE = f"""
     WHERE d.owner_user_id=:owner AND d.workspace_id=:workspace AND d.status='stored'
       AND ({RETRIEVAL_READY_SQL})
+      AND c.security_version=1
       AND (CAST(:document AS uuid) IS NULL OR d.id=CAST(:document AS uuid))
       AND (CAST(:page AS integer) IS NULL OR
            (d.format='pdf' AND :page BETWEEN c.page_start AND c.page_end))
@@ -138,7 +139,7 @@ class SearchRepository:
                 SELECT c.version_id, c.ordinal, c.content, c.heading_path, d.filename
                 FROM rag_chunks c JOIN rag_index_versions v ON v.id=c.version_id
                 JOIN rag_documents d ON d.id=v.document_id
-                WHERE c.search_vector IS NULL
+                WHERE c.search_vector IS NULL AND c.security_version=1
                 ORDER BY c.version_id,c.ordinal LIMIT :limit FOR UPDATE OF c SKIP LOCKED
             """), {"limit": limit}).mappings().all()
             if rows:

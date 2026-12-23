@@ -83,6 +83,8 @@ class LangGraphAgentEngine:
         event_type: GatewayEventType,
         payload: dict | None = None,
     ) -> None:
+        if event_type == GatewayEventType.MESSAGE_DELTA:
+            payload = {"delta": "", "background": bool((payload or {}).get("background"))}
         if self._event_sink is not None:
             await self._event_sink(turn_id, session_id, event_type, payload or {})
 
@@ -357,12 +359,33 @@ class LangGraphAgentEngine:
                 str(error),
             )
         from server.modules.sessions.transcripts import record_transcript
+        from server.runtime.security.output_guard import check_output, check_output_rules, OutputBlocked
+
+        # Validate the selected final answer before any public transcript write.
+        selected = next((sanitize_public_output(item.content) for item in reversed(state_messages)
+                         if isinstance(item, AIMessage) and item.content), None)
+        if selected is None:
+            selected = sanitize_public_output("".join(self._foreground_outputs.get(turn_id, [])))
+        await check_output(selected)
+        verified_messages = []
+        for item in public_transcript_messages(state_messages):
+            if not isinstance(item, (HumanMessage, AIMessage)):
+                continue
+            if isinstance(item, AIMessage):
+                if item.tool_calls:
+                    continue
+                try:
+                    check_output_rules(str(item.content or ""))
+                except OutputBlocked:
+                    continue
+                item = item.model_copy(update={"additional_kwargs": {}})
+            verified_messages.append(item)
 
         if state_messages:
             self._schedule_transcript_persistence(
                 record_transcript,
                 context.session_id,
-                public_transcript_messages(state_messages),
+                verified_messages,
                 user_id=context.user_id,
                 workspace_id=context.workspace_id,
             )

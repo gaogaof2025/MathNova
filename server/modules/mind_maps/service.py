@@ -446,6 +446,8 @@ class MindMapGenerator:
 
         if request.scope == "chapter":
             chunks = await asyncio.to_thread(self.repository.chapter_chunks, scope, 257)
+            from server.runtime.security.document_guard import filter_candidates
+            chunks = await filter_candidates(chunks)
             if len(chunks) > 256 or sum(rough_token_count_estimation(hit.content) for hit in chunks) > 28_000:
                 return {"status": "chapter_too_long", "message": "这一范围内容较多，请先选择其中一节生成导图。"}
             groups = [[_chunk_fields(hit) for hit in chunks]]

@@ -27,6 +27,7 @@ from server.runtime.agents.state import AgentState
 from server.modules.memory import global_memory_runtime
 from server.modules.retrieval.citations import clear_old_evidence, resolve_citations
 from server.modules.mind_maps.messages import attach_mind_maps
+from server.runtime.security.output_guard import check_output, protected_prompt_fragments
 from server.runtime.tools.control.task_stop import task_stop_tool
 from server.runtime.tools.control.worker import send_message, spawn_worker
 from server.infrastructure.logging.logger import get_logger
@@ -290,6 +291,8 @@ async def coordinator_node(state: AgentState, config: RunnableConfig) -> dict:
                 error=str(error),
             )
             response = AIMessage(content=exhaustion_fallback(stop_reason))
+        await check_output(str(response.content or ""), protected_prompt_fragments(messages))
+        response = response.model_copy(update={"additional_kwargs": {k: v for k, v in response.additional_kwargs.items() if k != "reasoning_content"}})
         return {
             "messages": [*state_modifiers, response],
             "runtime_turn_id": turn_id,
@@ -337,6 +340,9 @@ async def coordinator_node(state: AgentState, config: RunnableConfig) -> dict:
                 response = guided_fallback()
         response = resolve_citations(response, messages, turn_id, session.workspace_id)
         response = attach_mind_maps(response, messages, turn_id)
+    if response.content:
+        await check_output(str(response.content), protected_prompt_fragments(messages))
+    response = response.model_copy(update={"additional_kwargs": {k: v for k, v in response.additional_kwargs.items() if k != "reasoning_content"}})
     result_messages = [*state_modifiers, response]
     should_continue = False
     if not getattr(response, "tool_calls", None):

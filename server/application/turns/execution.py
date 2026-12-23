@@ -170,7 +170,7 @@ class InProcessTurnExecutor:
         mode = task.learning_context.mode if task.learning_context else "explain"
         with trace_turn(
             task.context.session_id, task.turn_id, task.content, mode=mode,
-            metadata_only=task.emotion_routing or self._conversation_summaries is not None,
+            metadata_only=True,
         ) as trace:
             if trace is not None:
                 trace.metadata.update(task.context.observability_attributes)
@@ -292,7 +292,7 @@ class InProcessTurnExecutor:
             task.turn_id,
             TurnStatus.FAILED,
             error_kind=type(error).__name__,
-            error_message="本次回复未完成，请稍后重试。" if task.emotion_routing else str(error),
+            error_message="本次回复未完成，请稍后重试。",
             **self._fence(execution_context),
         )
         await self._emit_terminal_for_state(
@@ -359,6 +359,10 @@ class InProcessTurnExecutor:
     async def _run_turn_workflow(
         self, task: TurnTask, execution_context: Any | None = None
     ) -> tuple[str, Any]:
+        from server.runtime.security.input_guard import check_input
+        from server.runtime.security.output_guard import check_output
+        if task.security_version != 1 and task.safety_hint is None:
+            await check_input(task.user_text if task.user_text is not None else task.content)
         route_fields = {}
         if self._conversation_summaries is not None and task.safety_hint is None:
             task = replace(task, conversation_history=await self._conversation_summaries.window(task.context))
@@ -373,6 +377,7 @@ class InProcessTurnExecutor:
         else:
             final_text = await self._run_engine(task)
             final_text = await self._finalize_learning(task, final_text)
+        await check_output(final_text)
         # An engine can suppress CancelledError and return after the deadline.
         # Never persist that late answer or schedule work for it.
         workflow = asyncio.current_task()
@@ -430,8 +435,6 @@ class InProcessTurnExecutor:
             task = replace(task, teaching_materials=task.teaching_materials.model_copy(
                 update={"acknowledge_emotion": decision.acknowledge_emotion}
             ))
-            if trace is not None and (task.conversation_history is None or not task.conversation_history.contains_sensitive_history):
-                trace.allow_learning_preview(task.context.session_id, task.content)
         return task, decision
 
     @staticmethod

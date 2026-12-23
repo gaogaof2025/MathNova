@@ -593,3 +593,16 @@
 - [图谱引擎](modules/knowledge_graph/engine/)中的 course_sections.json 记录课标章节，curriculum 保存分学段课程数据，coverage.md 和 high_school_checklist.md 用于核对覆盖范围。
 - [MySQL 迁移](../migrations/versions/)按修订号维护主库历史。[教材迁移](infrastructure/database/postgres/migrations/versions/)按顺序建立文档、分块、向量、全文检索及导图表。
 - [脚本测试](../scripts/)覆盖压缩、会话和注册等行为。图谱测试与引擎同目录。根目录的本地 tests 覆盖 API、权限、运行时、存储及前端集成测试支持。
+
+
+### 提示词安全 · runtime/security
+
+| 文件 | 职责 |
+| --- | --- |
+| [policy.py](runtime/security/policy.py) | 安全配置与限制 |
+| [rules.py](runtime/security/rules.py) | 文本标准化与确定性风险规则 |
+| [detector.py](runtime/security/detector.py) | 独立语义风险分类 |
+| [input_guard.py](runtime/security/input_guard.py) | 用户输入初筛、条件式分类及拦截 |
+| [output_guard.py](runtime/security/output_guard.py) | 完整回复、秘密及提示词片段检查 |
+| [document_guard.py](runtime/security/document_guard.py) | 教材片段检测与候选筛选 |
+| [audit.py](runtime/security/audit.py) | 安全事件摘要记录 |

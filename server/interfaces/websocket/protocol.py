@@ -42,6 +42,9 @@ def _public_event_type(event: GatewayEvent) -> str:
 
 
 def gateway_event_envelope(event: GatewayEvent) -> ServerEventEnvelope:
+    # Also suppress old partial events during reconnect/replay.
+    if event.type == GatewayEventType.MESSAGE_DELTA:
+        event = event.model_copy(update={"payload": {"delta": "", "background": bool(event.payload.get("background"))}})
     return ServerEventEnvelope(
         type=_public_event_type(event),
         event_id=event.event_id,

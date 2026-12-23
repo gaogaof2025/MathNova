@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class UtilityTaskTemperatures(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    security_detection: float = Field(0.1, ge=0, le=2)
     casual_chat: float = Field(0.8, ge=0, le=2)
     emotional_support: float = Field(0.6, ge=0, le=2)
     intent_classification: float = Field(0.1, ge=0, le=2)

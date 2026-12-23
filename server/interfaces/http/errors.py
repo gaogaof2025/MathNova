@@ -15,6 +15,7 @@ from server.modules.auth.sessions import (
     OriginRejectedError,
 )
 from server.modules.permissions.identity import AccessDeniedError
+from server.runtime.security.input_guard import InputBlocked
 from server.modules.permissions.service import ClassroomNotFoundError
 from server.modules.quota.errors import QuotaRejectedError
 from server.modules.storage.quota import StorageQuotaExceeded
@@ -56,6 +57,10 @@ def register_errors(app: FastAPI):
             code="forbidden",
             title="Access forbidden",
         )
+
+    @app.exception_handler(InputBlocked)
+    async def security_error(request: Request, error: InputBlocked):
+        return _problem(request, status_code=400, code="security_rejected", title=str(error))
 
     @app.exception_handler(PermissionError)
     async def permission_error(request: Request, _error: PermissionError):

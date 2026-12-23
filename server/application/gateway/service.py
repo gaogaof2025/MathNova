@@ -374,6 +374,13 @@ class BackendGateway(StudyPreparation):
         authorization_service.require(principal, Permission.AGENT_TURN_SUBMIT, workspace_id=context.workspace_id)
         history = await self._emotion_history(context) if self.emotional_support_enabled else ()
         safety = preflight_safety(request.content, history) if self.emotional_support_enabled else None
+        if safety is None:
+            from server.runtime.security.input_guard import check_input
+            recent = await asyncio.to_thread(
+                self.repository.recent_completed_turns, context.session_id,
+                user_id=context.user_id, workspace_id=context.workspace_id, limit=3,
+            )
+            await check_input(request.content, [turn.input_text for turn in recent])
         if request.evaluation is not None:
             context = context.model_copy(
                 update={"observability_attributes": request.evaluation.trace_attributes()}
@@ -435,6 +442,7 @@ class BackendGateway(StudyPreparation):
             emotion_routing=self.emotional_support_enabled,
             emotion_history=history,
             safety_hint=safety,
+            security_version=1,
         )
         if not task.emotion_routing:
             task = await self._prepare_study_task(task)
@@ -570,6 +578,8 @@ class BackendGateway(StudyPreparation):
             if safety is not None:
                 raise EmotionalSafetyNotice(safety_reply(safety, request.content, history))
             raise TurnConflictError("请结束当前回复，再把这段文字作为新消息发送。")
+        from server.runtime.security.input_guard import check_input
+        await check_input(request.content)
         if self._remote_execution:
             active = await asyncio.to_thread(
                 self.repository.active_turn_for_session, context.session_id
@@ -915,6 +925,8 @@ class BackendGateway(StudyPreparation):
         event_type: GatewayEventType,
         payload: dict | None = None,
     ) -> GatewayEvent:
+        if event_type == GatewayEventType.MESSAGE_DELTA:
+            payload = {"delta": "", "background": bool((payload or {}).get("background"))}
         event = await asyncio.to_thread(
             self.repository.append_event,
             turn_id=turn_id,
