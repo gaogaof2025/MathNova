@@ -526,16 +526,6 @@ worker_profiles:
     capabilities: [image.analyze]
     allowed_tools:
       - image_analyze
-  nlp_calculator:
-    description: "执行独立、确定性的 NLP 教学计算（TF-IDF、PR 曲线、Precision@N、N-gram、BLEU）。"
-    capabilities: [nlp.analyze]
-    allowed_tools:
-      - nlp_tfidf_analyzer
-      - nlp_precision_recall_curve
-      - nlp_precision_at_n
-      - nlp_ngram_analyzer
-      - nlp_bleu_score
-
 # 可按智能体名称覆盖 Worker 模型。
 # agents:
 #   code-reviewer:
