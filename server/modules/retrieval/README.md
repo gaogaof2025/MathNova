@@ -96,7 +96,7 @@ uv run python -m scripts.evaluate_rag_retrieval cases.json --user 账号ID --wor
 | `search_repository.py` | 校验查询范围，用 PostgreSQL 执行关键词和向量检索，并补建旧分块的全文索引。 |
 | `retrieval.py`、`rerank.py` | 合并两路候选，调用配置的云服务重排并按分数筛选教材片段。 |
 
-正文以 384 tokens 为目标，每块正文最多 512 tokens。该上限包含重叠内容。相邻块可以保留同一小节内最多 48 tokens 的完整尾句。短小节直接保留，超长单句才会继续拆开。中英文使用同一个分词器计算，页码和标题单独存作元数据。未来接入 embedding 模型时，应按该模型的实际分词器核对送入模型的完整输入长度。
+每块新正文最多 464 tokens。同一小节内，相邻块可以额外保留最多 48 tokens 的完整尾句，正文与重叠合计最多 512 tokens。短小节直接保留，超长单句才会继续拆开。中英文使用同一个分词器计算，页码和标题单独存作元数据。未来接入 embedding 模型时，应按该模型的实际分词器核对送入模型的完整输入长度。
 
 RustFS 的 `documents/<文档ID>/parsed/<版本ID>/` 前缀保存 `parsed.md`、`enhanced.md` 和提取的图片。PDF 还保存 MinerU 返回包，供重新分块时复用。`rag_index_versions` 保存处理状态，`rag_chunks` 保存按 `ordinal` 排序的块正文、token 数、标题路径、行号、可定位的 PDF 页码和图片引用。行号对应 `enhanced.md`，页码为空表示没有可靠的页码匹配。
 

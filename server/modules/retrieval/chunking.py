@@ -7,9 +7,9 @@ import re
 import tiktoken
 
 
-TARGET = 384
-MAXIMUM = 512
+BODY_LIMIT = 464
 OVERLAP = 48
+MAXIMUM = BODY_LIMIT + OVERLAP
 ENCODING = "cl100k_base"
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -80,7 +80,7 @@ def _table_units(header, rows, first, header_last):
     start = first
     end = header_last
     for row, row_first, row_last in rows:
-        if table != header and not _fits(table + "\n" + row, TARGET):
+        if table != header and not _fits(table + "\n" + row, BODY_LIMIT):
             yield Unit(table, start, end)
             table = header
             start = row_first
@@ -109,13 +109,13 @@ def _html_table(lines, first, last):
 def _fenced_units(lines, first, last, marker):
     original = "\n".join(lines[first-1:last])
     opening = lines[first-1]
-    if _fits(original, MAXIMUM) or len(opening) > 100 or len(marker) > 32:
+    if _fits(original, BODY_LIMIT) or len(opening) > 100 or len(marker) > 32:
         yield Unit(original, first, last)
         return
     closed = lines[last-1].strip().startswith(marker) and last > first
     body_end = last - 1 if closed else last
     reserve = count(opening + "\n\n" + marker) + 8
-    if reserve >= TARGET - 16:
+    if reserve >= BODY_LIMIT - 16:
         yield Unit(original, first, last)
         return
     body = []
@@ -123,9 +123,9 @@ def _fenced_units(lines, first, last, marker):
     end = first
     for line_number in range(first + 1, body_end + 1):
         line = lines[line_number-1]
-        pieces = (line,) if _fits(line, TARGET - reserve) else _hard_parts(line, TARGET - reserve)
+        pieces = (line,) if _fits(line, BODY_LIMIT - reserve) else _hard_parts(line, BODY_LIMIT - reserve)
         for piece in pieces:
-            if body and not _fits("\n".join([opening, *body, piece, marker]), TARGET):
+            if body and not _fits("\n".join([opening, *body, piece, marker]), BODY_LIMIT):
                 yield Unit("\n".join([opening, *body, marker]), start, end)
                 body = []
                 start = line_number
@@ -213,23 +213,25 @@ def chunk_markdown(markdown: str, pages: dict[int, int] | None = None) -> list[C
                             list(dict.fromkeys(IMAGE_KEY.findall(content)))))
 
     for path, units in _sections(markdown.splitlines()):
-        group = []
+        body: list[Unit] = []
+        overlap: list[Unit] = []
         for unit in units:
-            oversized = not _fits(unit.text, MAXIMUM)
-            pieces = _hard_parts(unit.text, TARGET) if oversized else (unit.text,)
+            oversized = not _fits(unit.text, BODY_LIMIT)
+            pieces = _hard_parts(unit.text, BODY_LIMIT) if oversized else (unit.text,)
             for piece in pieces:
                 item = Unit(piece, unit.first, unit.last, unit.overlap_ok and not oversized, unit.separator)
-                if group:
-                    combined = count(_join([*group, item]))
-                    if combined > MAXIMUM or (combined > TARGET and count(_join(group)) >= TARGET * .75):
-                        emit(path, group)
-                        tail = []
-                        for previous in reversed(group):
-                            if not previous.overlap_ok or count(_join([previous, *tail])) > OVERLAP:
-                                break
-                            tail.insert(0, previous)
-                        group = tail if tail and count(_join([*tail, item])) <= MAXIMUM else []
-                group.append(item)
-        if group:
-            emit(path, group)
+                if body and count(_join([*body, item])) > BODY_LIMIT:
+                    emit(path, [*overlap, *body])
+                    overlap = []
+                    for previous in reversed(body):
+                        if not previous.overlap_ok or count(_join([previous, *overlap])) > OVERLAP:
+                            break
+                        overlap.insert(0, previous)
+                    body = []
+                body.append(item)
+                # 分开计算正文与重叠，并检查拼接后的实际 Token 数。
+                while overlap and count(_join([*overlap, *body])) > MAXIMUM:
+                    overlap.pop(0)
+        if body:
+            emit(path, [*overlap, *body])
     return chunks

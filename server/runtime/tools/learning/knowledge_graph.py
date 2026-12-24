@@ -15,7 +15,7 @@ class PrerequisiteInput(BaseModel):
 
 @tool("get_learning_prerequisites", args_schema=PrerequisiteInput)
 def get_learning_prerequisites(concept: str, config: RunnableConfig) -> dict:
-    """查询数学知识点的直接先修和学生掌握情况。学习新数学概念时与教材检索配合使用；未匹配时继续教材教学。"""
+    """查询数学知识点的先修关系。按当前题目选择并简讲必要先修，详略根据学生当场反馈调整。未匹配时继续教材教学。"""
     try:
         mastery = config.get("configurable", {}).get("concept_mastery") or {}
         return prerequisite_context(concept, mastery)
