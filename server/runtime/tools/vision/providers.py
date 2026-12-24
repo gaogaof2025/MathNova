@@ -1,4 +1,4 @@
-"""Provider-neutral protocols for OCR, visual models, and route signals."""
+"""Provider-neutral protocols for OCR and visual models."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from server.runtime.tools.vision.contracts import (
     VisionError,
     VisionErrorCode,
     VisionModelResult,
-    VisionSignals,
 )
 
 
@@ -37,13 +36,6 @@ class VLMProvider(Protocol):
         language: ImageLanguage,
         ocr_context: OCRResult | None,
     ) -> VisionModelResult: ...
-
-
-@runtime_checkable
-class VisionSignalProvider(Protocol):
-    id: str
-
-    async def detect(self, image: ImageAsset) -> VisionSignals: ...
 
 
 class UnavailableOCRProvider:
@@ -76,13 +68,3 @@ class UnavailableVLMProvider:
             VisionErrorCode.PROVIDER_UNAVAILABLE,
             "视觉模型 provider 未配置或当前不可用",
         )
-
-
-class NullVisionSignalProvider:
-    """Phase-one fallback: return explicit unknown signals without inference."""
-
-    id = "no-signal-provider"
-
-    async def detect(self, image: ImageAsset) -> VisionSignals:
-        del image
-        return VisionSignals()

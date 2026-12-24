@@ -1,3 +1,4 @@
+# 文件职责：按配置构造 Worker 仓储，默认使用 MySQL 并验证连接配置。
 """Composition seam for replacing the Worker state backend."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from server.application.gateway.state import TurnExecutionState
 StateFactory = Callable[[dict[str, Any]], TurnExecutionState]
 
 
+# 创建 Worker 持久化仓储。
 def build_turn_execution_state(config: dict[str, Any]) -> TurnExecutionState:
     """Build Worker persistence without coupling its runtime to SQLite."""
     factory_ref = str(config.get("state_factory") or "").strip()

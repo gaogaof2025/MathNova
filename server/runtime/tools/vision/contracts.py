@@ -193,29 +193,6 @@ class ConfidenceReport(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
 
-class VisionSignals(BaseModel):
-    """Explainable observations consumed by deterministic ``auto`` routing."""
-
-    text_coverage: float = Field(default=0, ge=0, le=1)
-    aligned_text_ratio: float = Field(default=0, ge=0, le=1)
-    has_text_layout: bool = False
-    has_grid_lines: bool = False
-    has_axes: bool = False
-    has_legend: bool = False
-    has_data_labels: bool = False
-    image_category: Literal[
-        "document", "photo", "ui", "chart", "formula", "unknown"
-    ] = "unknown"
-    quality_score: float | None = Field(default=None, ge=0, le=1)
-
-
-class RouteDecision(BaseModel):
-    task_executed: ExecutedImageTask
-    route: VisionRoute
-    reason: str
-    signals: VisionSignals | None = None
-
-
 class VisionModelResult(BaseModel):
     """Provider-neutral structured result returned by a VLM adapter."""
 

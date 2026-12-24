@@ -1,4 +1,5 @@
-"""Lifecycle-owning Backend Gateway Core; HTTP frameworks adapt to this class."""
+# 文件职责：协调会话授权、安全、幂等、额度准入、轮次持久化、调度、事件和生命周期。
+
 
 from __future__ import annotations
 
@@ -74,11 +75,13 @@ _DEFAULT_UPLOADS_ROOT = _PROJECT_ROOT / ".data" / "uploads"
 logger = logging.getLogger(__name__)
 
 
+# 定位会话附件根目录。
 def _session_uploads_root(context: SessionContext) -> Path:
     """Return the upload namespace for a session (mirrors input_resolver logic)."""
     return _DEFAULT_UPLOADS_ROOT / context.workspace_id / context.user_id / context.session_id
 
 
+# 将附件信息补充进用户消息。
 def _enrich_content_with_attachments(
     context: SessionContext,
     content: str,
@@ -107,9 +110,11 @@ def _enrich_content_with_attachments(
 
 
 
+# 协调会话授权、安全、幂等、额度准入、轮次持久化、调度、事件和生命周期。
 class BackendGateway(StudyPreparation):
     """The single writer and lifecycle owner for all backend Agent traffic."""
 
+    # 初始化依赖与内部状态。
     def __init__(
         self,
         *,
@@ -270,6 +275,7 @@ class BackendGateway(StudyPreparation):
         """Optional MySQL session factory used by the web auth adapter."""
         return self._database_runtime.session_factory if self._database_runtime is not None else None
 
+    # 启动运行所需组件。
     async def start(self) -> None:
         async with self._lifecycle_lock:
             if self._started:
@@ -309,6 +315,7 @@ class BackendGateway(StudyPreparation):
             if self._conversation_summaries is not None:
                 self._conversation_summaries.start()
 
+    # 定期清理历史事件。
     async def _event_maintenance_loop(self) -> None:
         while not self._maintenance_stop.is_set():
             try:
@@ -319,6 +326,7 @@ class BackendGateway(StudyPreparation):
             except asyncio.TimeoutError:
                 await self.prune_events()
 
+    # 清理过期事件。
     async def prune_events(self) -> dict[str, int]:
         result = await asyncio.to_thread(
             self.repository.prune_events,
@@ -341,10 +349,12 @@ class BackendGateway(StudyPreparation):
         async with self._lifecycle_lock:
             self._accepting = False
 
+    # 检查网关启动状态。
     def _require_started(self) -> None:
         if not self._started or not self._accepting:
             raise GatewayNotStartedError("Backend Gateway is not accepting turns")
 
+    # 创建会话。
     async def create_session(
         self,
         principal: AuthenticatedPrincipal,
@@ -358,6 +368,7 @@ class BackendGateway(StudyPreparation):
             principal, workspace_id=workspace_id, channel=channel
         )
 
+    # 提交轮次并协调会话并发。
     async def submit_turn(
         self, principal: AuthenticatedPrincipal, request: SubmitTurnRequest, *, auth_session_id: str | None = None
     ) -> TurnAccepted:
@@ -365,6 +376,7 @@ class BackendGateway(StudyPreparation):
         async with self._session_turn_locks[request.session_id]:
             return await self._submit_turn_locked(principal, request, auth_session_id=auth_session_id)
 
+    # 在会话锁内执行授权、安全、幂等、额度和调度。
     async def _submit_turn_locked(
         self, principal: AuthenticatedPrincipal, request: SubmitTurnRequest, *, auth_session_id: str | None = None
     ) -> TurnAccepted:
@@ -389,6 +401,7 @@ class BackendGateway(StudyPreparation):
         enriched_content = request.content if safety else _enrich_content_with_attachments(
             context, request.content, request.attachments
         )
+        # 幂等键防止客户端重试导致重复执行，同一键不能对应不同正文。
         if request.idempotency_key:
             existing = await asyncio.to_thread(
                 self.repository.turn_for_idempotency,
@@ -423,6 +436,7 @@ class BackendGateway(StudyPreparation):
         turn_id = str(uuid.uuid4())
         from server.runtime.models.factory import get_global_model_factory
         factory = get_global_model_factory()
+        # 将请求构造成可跨进程传输的统一任务。
         task = TurnTask(
             context=context,
             turn_id=turn_id,
@@ -446,6 +460,7 @@ class BackendGateway(StudyPreparation):
         )
         if not task.emotion_routing:
             task = await self._prepare_study_task(task)
+        # 普通轮次执行前按配置检查额度并预留预算。
         quota_admission = None
         reservation_id = None
         if safety is None and self.quota_service is not None and self._quota_rollout.enabled_for(
@@ -481,6 +496,7 @@ class BackendGateway(StudyPreparation):
         learning_snapshot = self._learning_snapshot(task)
         if task.emotion_routing:
             learning_snapshot["learning_context"] = None
+        # 先保存轮次及投递载荷，再分派任务，支持恢复与重试。
         turn, duplicate = await asyncio.to_thread(
             self.repository.create_turn,
             turn_id=turn_id,
@@ -531,6 +547,7 @@ class BackendGateway(StudyPreparation):
             ),
         )
         try:
+            # 将已受理的任务交给调度器实际执行。
             await self.dispatcher.submit(task)
         except Exception as error:
             error_message = "暂时无法启动这次回复，请稍后再试。" if task.emotion_routing else str(error)
@@ -566,6 +583,7 @@ class BackendGateway(StudyPreparation):
             duplicate=resubmitted,
         )
 
+    # 注入补充消息。
     async def inject_message(
         self, principal: AuthenticatedPrincipal, request: InjectMessageRequest
     ) -> TurnAccepted:
@@ -604,6 +622,7 @@ class BackendGateway(StudyPreparation):
             status=turn.status if turn else TurnStatus.RUNNING,
         )
 
+    # 取消轮次。
     async def cancel_turn(
         self, principal: AuthenticatedPrincipal, turn_id: str
     ) -> TurnRecord:
@@ -650,6 +669,7 @@ class BackendGateway(StudyPreparation):
         updated = await asyncio.to_thread(self.repository.get_turn, turn_id)
         return updated or turn
 
+    # 读取轮次。
     async def get_turn(
         self, principal: AuthenticatedPrincipal, turn_id: str
     ) -> TurnRecord:
@@ -664,6 +684,7 @@ class BackendGateway(StudyPreparation):
         )
         return turn
 
+    # 回放已持久化的历史事件。
     async def replay_events(
         self,
         principal: AuthenticatedPrincipal,
@@ -691,6 +712,7 @@ class BackendGateway(StudyPreparation):
             read, session_id=context.session_id, user_id=context.user_id, workspace_id=context.workspace_id
         )
 
+    # 列出轮次列表。
     async def list_turns(
         self,
         principal: AuthenticatedPrincipal,
@@ -706,6 +728,7 @@ class BackendGateway(StudyPreparation):
             limit=limit,
         )
 
+    # 订阅会话实时事件。
     async def subscribe_session_events(
         self,
         principal: AuthenticatedPrincipal,
@@ -721,6 +744,7 @@ class BackendGateway(StudyPreparation):
             maxsize=max_queue,
         )
 
+    # 查询最新事件序号。
     async def latest_event_sequence(
         self,
         principal: AuthenticatedPrincipal,
@@ -732,6 +756,7 @@ class BackendGateway(StudyPreparation):
             turn_id,
         )
 
+    # 读取用户设置。
     async def get_user_settings(
         self,
         principal: AuthenticatedPrincipal,
@@ -741,6 +766,7 @@ class BackendGateway(StudyPreparation):
             principal.user_id,
         )
 
+    # 更新用户设置。
     async def update_user_settings(
         self,
         principal: AuthenticatedPrincipal,
@@ -752,42 +778,8 @@ class BackendGateway(StudyPreparation):
             changes,
         )
 
-    async def get_teaching_catalog(self, principal: AuthenticatedPrincipal, workspace_id: str) -> dict[str, Any]:
-        authorization_service.require(
-            principal,
-            Permission.LEARNING_CONTENT_READ_WORKSPACE,
-            workspace_id=workspace_id,
-        )
-        return await asyncio.to_thread(self.repository.get_teaching_catalog, workspace_id)
 
-    async def update_teaching_catalog(self, principal: AuthenticatedPrincipal, workspace_id: str, catalog: dict[str, Any]) -> dict[str, Any]:
-        authorization_service.require(
-            principal,
-            Permission.LEARNING_CONTENT_MANAGE,
-            workspace_id=workspace_id,
-        )
-        return await asyncio.to_thread(self.repository.update_teaching_catalog, workspace_id, catalog)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    # 组合历史回放与实时事件订阅。
     async def stream_events(
         self,
         principal: AuthenticatedPrincipal,
@@ -861,6 +853,7 @@ class BackendGateway(StudyPreparation):
         finally:
             self.events.unsubscribe(subscription_id)
 
+    # 删除会话。
     async def delete_session(
         self, principal: AuthenticatedPrincipal, session_id: str
     ) -> None:
@@ -880,6 +873,7 @@ class BackendGateway(StudyPreparation):
             await asyncio.to_thread(self.repository.delete_session, session_id)
 
 
+    # 授予高风险工具权限。
     async def grant_high_risk_tool(
         self,
         principal: AuthenticatedPrincipal,
@@ -907,6 +901,7 @@ class BackendGateway(StudyPreparation):
         )
         return grant.model_dump(mode="json")
 
+    # 接收引擎事件并交给网关。
     async def _emit_from_engine(
         self,
         turn_id: str,
@@ -918,6 +913,7 @@ class BackendGateway(StudyPreparation):
             self._in_process_executor.mark_activity(turn_id, event_type)
         await self._emit(turn_id, session_id, event_type, payload)
 
+    # 构造并传递事件。
     async def _emit(
         self,
         turn_id: str,
@@ -937,6 +933,7 @@ class BackendGateway(StudyPreparation):
         self.events.publish(event)
         return event
 
+    # 检查组件健康状态。
     async def health(self) -> GatewayHealth:
         repository = await asyncio.to_thread(self.repository.health)
         return GatewayHealth(
@@ -949,6 +946,7 @@ class BackendGateway(StudyPreparation):
             durable_events=repository["durable_events"],
         )
 
+    # 关闭组件并释放资源。
     async def close(self, *, force: bool = False) -> None:
         async with self._lifecycle_lock:
             if not self._started:

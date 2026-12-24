@@ -557,10 +557,8 @@
 | [input_resolver.py](runtime/tools/vision/input_resolver.py) | 解析会话中的上传路径 |
 | [ocr.py](runtime/tools/vision/ocr.py) | 加载 OCR 模型并识别文字 |
 | [providers.py](runtime/tools/vision/providers.py) | 封装图像服务供应商 |
-| [router.py](runtime/tools/vision/router.py) | 选择图像分析路径 |
 | [safety.py](runtime/tools/vision/safety.py) | 校验文件类型、尺寸和像素限制 |
-| [service.py](runtime/tools/vision/service.py) | 协调文字识别与视觉问答 |
-| [signals.py](runtime/tools/vision/signals.py) | 提取图像分析信号 |
+| [service.py](runtime/tools/vision/service.py) | 先执行 OCR，再结合原图与识别结果调用视觉模型 |
 | [vlm.py](runtime/tools/vision/vlm.py) | 调用视觉语言模型 |
 
 ### 网页读取 · runtime/tools/web

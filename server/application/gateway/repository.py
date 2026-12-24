@@ -1,3 +1,4 @@
+# 文件职责：提供 SQLite 历史仓储实现，负责轮次及可回放事件持久化，正常运行使用 MySQL。
 """SQLite WAL persistence for Gateway turns, replayable events, and outbox."""
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# 提供 SQLite 历史仓储实现，负责轮次及可回放事件持久化，正常运行使用 MySQL。
 class GatewayRepository:
+    # 初始化依赖与内部状态。
     def __init__(self, path: str | Path, *, knowledge_point_prompt_budget: int = 12_000) -> None:
         self.path = Path(path)
         self.knowledge_point_prompt_budget = max(1, knowledge_point_prompt_budget)
@@ -40,6 +43,7 @@ class GatewayRepository:
         self._conn.row_factory = sqlite3.Row
         self._initialize()
 
+    # 初始化数据库表及索引。
     def _initialize(self) -> None:
         with self._lock, self._conn:
             self._conn.executescript(
@@ -194,6 +198,7 @@ class GatewayRepository:
             if "guided_blueprint_json" not in guided_columns:
                 self._conn.execute("ALTER TABLE gateway_guided_sessions ADD COLUMN guided_blueprint_json TEXT NOT NULL DEFAULT '{}'")
 
+    # 创建轮次及处理幂等请求。
     def create_turn(
         self,
         *,
@@ -262,6 +267,7 @@ class GatewayRepository:
             ).fetchone()
             return self._turn(row), False
 
+    # 更新轮次状态、回答和错误信息。
     def update_turn(
         self,
         turn_id: str,
@@ -326,6 +332,7 @@ class GatewayRepository:
             ).fetchone()
             return self._turn(row)
 
+    # 设置轮次学习快照。
     def set_turn_learning_state(
         self,
         turn_id: str,
@@ -360,6 +367,7 @@ class GatewayRepository:
             )
         return True
 
+    # 更新轮次引导状态。
     def update_turn_guided_status(self, turn_id: str, *, status: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
@@ -367,6 +375,7 @@ class GatewayRepository:
                 (status, turn_id),
             )
 
+    # 读取轮次。
     def get_turn(self, turn_id: str) -> TurnRecord | None:
         with self._lock:
             row = self._conn.execute(
@@ -392,6 +401,7 @@ class GatewayRepository:
             ).fetchone()
         return self._turn(row) if row else None
 
+    # 分配序号并持久化事件。
     def append_event(
         self,
         *,
@@ -429,6 +439,7 @@ class GatewayRepository:
             )
             return event
 
+    # 读取指定序号之后的历史事件。
     def events_after(
         self, turn_id: str, *, after_sequence: int = 0, limit: int = 500
     ) -> list[GatewayEvent]:
@@ -440,6 +451,7 @@ class GatewayRepository:
             ).fetchall()
         return [self._event(row) for row in rows]
 
+    # 确保事件存在，支持幂等恢复。
     def ensure_event(
         self,
         *,
@@ -464,6 +476,7 @@ class GatewayRepository:
                 payload=payload,
             )
 
+    # 列出轮次列表。
     def list_turns(self, session_id: str, *, limit: int = 100) -> list[TurnRecord]:
         with self._lock:
             rows = self._conn.execute(
@@ -473,6 +486,7 @@ class GatewayRepository:
             ).fetchall()
         return [self._turn(row) for row in rows]
 
+    # 查询近期已完成轮次。
     def recent_completed_turns(
         self, session_id: str, *, user_id: str, workspace_id: str, limit: int = 3,
     ) -> list[TurnRecord]:
@@ -485,6 +499,7 @@ class GatewayRepository:
             ).fetchall()
         return [self._turn(row) for row in rows]
 
+    # 查询最新学习状态。
     def latest_learning_state(
         self, session_id: str, *, exclude_turn_id: str | None = None,
     ) -> tuple[LearningContext | None, LearningProgress | None]:
@@ -554,6 +569,7 @@ class GatewayRepository:
         value["guided_blueprint"] = json.loads(value.pop("guided_blueprint_json") or "{}")
         return value
 
+    # 清理过期引导教学会话。
     def expire_guided_sessions(self, *, session_id: str, idle_minutes: int = 30) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=idle_minutes)).isoformat()
         now = _now()
@@ -565,6 +581,7 @@ class GatewayRepository:
             )
         return cursor.rowcount
 
+    # 查询活跃引导教学会话。
     def active_guided_session(self, *, session_id: str, topic_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -574,6 +591,7 @@ class GatewayRepository:
             ).fetchone()
         return self._guided_session(row) if row is not None else None
 
+    # 启动或恢复引导教学会话。
     def start_or_resume_guided_session(
         self, *, session_id: str, workspace_id: str, user_id: str, topic_id: str, first_message: str,
         guided_blueprint: dict[str, Any] | None = None,
@@ -607,6 +625,7 @@ class GatewayRepository:
             )
         return record
 
+    # 推进引导教学会话。
     def advance_guided_session(
         self, guided_session_id: str, *, tutor_message: str, known_concepts: object = None,
         misconceptions: object = None, completed: bool = False,
@@ -627,6 +646,7 @@ class GatewayRepository:
                 ),
             )
 
+    # 结束引导教学会话。
     def end_guided_sessions(self, *, session_id: str, status: str = "cancelled") -> int:
         if status not in {"completed", "cancelled", "expired"}:
             raise ValueError("invalid guided session terminal status")
@@ -639,6 +659,7 @@ class GatewayRepository:
             )
         return cursor.rowcount
 
+    # 列出提问统计记录。
     def list_question_turns(
         self,
         *,
@@ -688,6 +709,7 @@ class GatewayRepository:
             )
         return result
 
+    # 列出学生用户标识。
     def list_student_user_ids(self) -> set[str]:
         """Return local learner ids; SQLite has no separate RBAC catalog."""
         with self._lock:
@@ -726,6 +748,7 @@ class GatewayRepository:
             )
         return result
 
+    # 查询最新事件序号。
     def latest_event_sequence(self, turn_id: str) -> int:
         with self._lock:
             row = self._conn.execute(
@@ -734,6 +757,7 @@ class GatewayRepository:
             ).fetchone()
         return int(row[0])
 
+    # 读取用户设置。
     def get_user_settings(self, user_id: str) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
@@ -749,6 +773,7 @@ class GatewayRepository:
             "updated_at": row["updated_at"],
         }
 
+    # 更新用户设置。
     def update_user_settings(
         self,
         user_id: str,
@@ -775,6 +800,7 @@ class GatewayRepository:
             )
         return {"revision": revision, "settings": merged, "updated_at": updated_at}
 
+    # 读取教学目录。
     def get_teaching_catalog(self, workspace_id: str) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
@@ -785,6 +811,7 @@ class GatewayRepository:
             return {"revision": 0, "catalog": {"workspace_id": workspace_id, "topics": [], "guided_blueprints": []}, "updated_at": None}
         return {"revision": int(row["revision"]), "catalog": {key: value for key, value in json.loads(row["catalog_json"]).items() if key not in {"exercise_blueprints", "review_blueprints"}}, "updated_at": row["updated_at"]}
 
+    # 更新教学目录。
     def update_teaching_catalog(self, workspace_id: str, catalog: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._conn:
             current = self.get_teaching_catalog(workspace_id)
@@ -836,6 +863,7 @@ class GatewayRepository:
 
 
 
+    # 选择引导教学方案。
     def select_guided_blueprint(self, *, workspace_id: str, topic_id: str) -> dict[str, Any] | None:
         catalog = self.get_teaching_catalog(workspace_id)["catalog"]
         topic = next((item for item in catalog.get("topics", []) if item.get("id") == topic_id), None)
@@ -863,6 +891,7 @@ class GatewayRepository:
 
 
 
+    # 清理过期事件。
     def prune_events(
         self,
         *,
@@ -943,6 +972,7 @@ class GatewayRepository:
                 )
             return recovered
 
+    # 删除会话。
     def delete_session(self, session_id: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
@@ -963,20 +993,24 @@ class GatewayRepository:
             self._conn.execute("DELETE FROM gateway_turns WHERE session_id=?", (session_id,))
 
 
+    # 检查组件健康状态。
     def health(self) -> dict[str, Any]:
         with self._lock:
             events = self._conn.execute("SELECT COUNT(*) FROM gateway_events").fetchone()[0]
         return {"database": str(self.path), "durable_events": int(events)}
 
+    # 刷新仓储接口。
     def flush(self) -> None:
         with self._lock:
             self._conn.commit()
             self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
 
+    # 关闭组件并释放资源。
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
+    # 转换 SQLite 轮次记录。
     @staticmethod
     def _turn(row: sqlite3.Row) -> TurnRecord:
         return TurnRecord(
@@ -1006,6 +1040,7 @@ class GatewayRepository:
             completed_at=row["completed_at"],
         )
 
+    # 转换 SQLite 事件记录。
     @staticmethod
     def _event(row: sqlite3.Row) -> GatewayEvent:
         return GatewayEvent(

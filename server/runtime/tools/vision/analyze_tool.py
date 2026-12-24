@@ -25,7 +25,7 @@ from server.runtime.tools.vision.config import get_vision_config
 async def image_analyze(
     image: str,  # 图片引用，由服务层在当前会话的受控上传目录中解析。
     config: RunnableConfig,  # 运行时注入的会话与执行配置，例如 thread_id。
-    task: ImageTask = "auto",  # 自动判断识别路线，也可以指定 OCR、问答、表格等任务。
+    task: ImageTask = "auto",  # 指定输出任务，所有任务均先执行 OCR 再调用视觉模型。
     question: str | None = None,  # 学生针对图片提出的问题，可为空。
     output_format: ImageOutputFormat = "markdown",  # 控制识别结果的展示格式。
     language: ImageLanguage = "auto",  # 图片文字语言，默认自动处理。
@@ -54,7 +54,7 @@ async def image_analyze(
     # 记录本次纯 OCR 操作的额度预占对象，供后续完成结算或失败释放使用。
     billing_invocation = None
 
-    # 服务层在读取图片并完成路由判断后、正式调用识别组件前执行这个回调。
+    # 服务层在读取图片并确定输出任务后、正式调用识别组件前执行这个回调。
     async def reserve_ocr_usage(asset, route: str, task_executed: str) -> None:
         # nonlocal 允许内部函数修改外层 image_analyze 函数中的变量。
         nonlocal billing_invocation
@@ -87,9 +87,9 @@ async def image_analyze(
                 VisionErrorCode.SESSION_CONTEXT_REQUIRED,
                 "图片分析需要有效的会话上下文",
             ) from None
-        # 根据项目配置和会话上下文组装图片解析器、路由器、OCR 与视觉模型。
+        # 根据项目配置和会话上下文组装图片解析器、OCR 与视觉模型。
         service = build_image_analyze_service(context=context)
-        # 交给 service.analyze 执行图片校验、路由、识别、降级和结果封装。
+        # 交给 service.analyze 执行图片校验、识别、降级和结果封装。
         # before_provider 是识别前调用的回调函数，用于上述纯 OCR 额度预占。
         response = await service.analyze(
             request,

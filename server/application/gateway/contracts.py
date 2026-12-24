@@ -1,3 +1,4 @@
+# 文件职责：定义轮次请求、状态、事件、评测追踪标识及异常，供接口和执行层共享。
 """Versioned framework-neutral contracts for the Backend Gateway Core."""
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 from server.modules.learning.context import LearningContext, LearningProgress
 
 
+# 返回当前 UTC 时间。
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -24,6 +26,7 @@ class TurnStatus(str, Enum):
     INTERRUPTED = "interrupted"
 
 
+# 定义可由接口层识别并处理的特定异常。
 class TurnClaimMismatchError(RuntimeError):
     """A stale Worker attempted to mutate a Turn owned by another generation."""
 
@@ -54,6 +57,7 @@ class EvaluationContext(BaseModel):
     suite_id: str = Field(min_length=1, max_length=128)
     case_id: str = Field(min_length=1, max_length=256)
 
+    # 转换评测追踪属性。
     def trace_attributes(self) -> dict[str, str]:
         return {
             "evaluation_run_id": self.run_id,
@@ -76,6 +80,7 @@ class SubmitTurnRequest(BaseModel):
     )
     thinking_enabled: bool = True
 
+    # 校验正文或附件至少存在一个。
     @model_validator(mode="after")
     def require_content_or_attachment(self) -> "SubmitTurnRequest":
         if not self.content.strip() and not self.attachments:
@@ -131,6 +136,7 @@ class TurnRecord(BaseModel):
     started_at: datetime | None = None
     completed_at: datetime | None = None
 
+    # 判断轮次能否纳入学习报表。
     @computed_field
     @property
     def learning_report_eligible(self) -> bool:
@@ -161,26 +167,31 @@ class GatewayHealth(BaseModel):
     durable_events: int
 
 
+# 定义可由接口层识别并处理的特定异常。
 class GatewayNotStartedError(RuntimeError):
     pass
 
 
+# 定义可由接口层识别并处理的特定异常。
 class TurnConflictError(RuntimeError):
     pass
 
 
+# 定义可由接口层识别并处理的特定异常。
 class EmotionalSafetyNotice(TurnConflictError):
     """Fixed safety guidance for input received while another turn is running."""
 
 
 
 
+# 定义可由接口层识别并处理的特定异常。
 class ResourceNotFoundError(LookupError):
     pass
 
 
 
 
+# 定义可由接口层识别并处理的特定异常。
 class TeachingConfigurationError(ValueError):
     """Teacher catalogue cannot safely serve the learner's current selection."""
 

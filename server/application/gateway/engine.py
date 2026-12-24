@@ -1,3 +1,4 @@
+# 文件职责：连接 LangGraph 执行、教学与个性化上下文、实时事件和会话记录。
 """Single-owner LangGraph engine hosted by the Backend Gateway process."""
 
 from __future__ import annotations
@@ -40,18 +41,26 @@ _BACKGROUND_CANCEL_DRAIN_TIMEOUT_S = 0.25
 logger = logging.getLogger(__name__)
 
 
+# 连接 LangGraph 执行、教学与个性化上下文、实时事件和会话记录。
 class AgentEngine(Protocol):
+    # 启动运行所需组件。
     async def start(self, event_sink: EngineEventSink) -> None: ...
+    # 执行智能体轮次并返回回答。
     async def run_turn(self, context: SessionContext, turn_id: str, content: str, *, learning_context: LearningContext | None = None, learning_progress: LearningProgress | None = None, teaching_materials: TeachingMaterials | None = None, model_profile: str | None = None, thinking_enabled: bool = True) -> str: ...
     async def inject(self, context: SessionContext, content: str) -> str | None: ...
+    # 取消轮次。
     async def cancel_turn(self, context: SessionContext, turn_id: str) -> None: ...
+    # 删除会话。
     async def delete_session(self, context: SessionContext) -> None: ...
+    # 关闭组件并释放资源。
     async def close(self) -> None: ...
 
 
+# 连接 LangGraph 执行、教学与个性化上下文、实时事件和会话记录。
 class LangGraphAgentEngine:
     """Own exactly one graph/checkpointer/runtime instance for the process."""
 
+    # 初始化依赖与内部状态。
     def __init__(self) -> None:
         self._app = None
         self._connection = None
@@ -64,6 +73,7 @@ class LangGraphAgentEngine:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._session_thinking_enabled: dict[str, bool] = {}
 
+    # 启动运行所需组件。
     async def start(self, event_sink: EngineEventSink) -> None:
         if self._started:
             return
@@ -76,6 +86,7 @@ class LangGraphAgentEngine:
         self._runtime = CoordinatorRuntime(global_worker_event_bus, self._invoke)
         self._started = True
 
+    # 构造并传递事件。
     async def _emit(
         self,
         turn_id: str,
@@ -88,6 +99,7 @@ class LangGraphAgentEngine:
         if self._event_sink is not None:
             await self._event_sink(turn_id, session_id, event_type, payload or {})
 
+    # 运行 LangGraph 并转换流式事件。
     async def _invoke(
         self,
         messages,
@@ -123,6 +135,7 @@ class LangGraphAgentEngine:
                     teaching_materials,
                 )
             return
+        # 将用户、会话、模型和教学参数绑定给 LangGraph。
         configurable = {
             "thread_id": context.session_id,
             "auth_session_id": context.auth_session_id,
@@ -161,6 +174,7 @@ class LangGraphAgentEngine:
             else nullcontext()
         )
         from server.modules.personalization import injection
+        # 个性化信息属于辅助上下文，异常时继续正常教学。
         reference = None
         if not background and learning_context is not None:
             question = next((m.content for m in reversed(messages) if isinstance(m, HumanMessage) and m.id == turn_id), "")
@@ -173,6 +187,7 @@ class LangGraphAgentEngine:
             except Exception as exc:
                 logger.warning("Teaching context skipped (%s)", type(exc).__name__)
         with telemetry_binding, injection.bind(reference):
+            # 开始消费 LangGraph 异步事件流。
             event_stream = self._app.astream_events(
                 {"messages": messages}, config=config, version="v2"
             )
@@ -296,6 +311,7 @@ class LangGraphAgentEngine:
                             exc_info=True,
                         )
 
+    # 执行智能体轮次并返回回答。
     async def run_turn(
         self,
         context: SessionContext,
@@ -324,6 +340,7 @@ class LangGraphAgentEngine:
         finally:
             self._foreground_outputs.pop(turn_id, None)
 
+    # 按选定模型及教学设置执行轮次。
     async def _run_selected_turn(self, context: SessionContext, turn_id: str, content: str, *, learning_context: LearningContext | None = None, learning_progress: LearningProgress | None = None, teaching_materials: TeachingMaterials | None = None) -> str:
         if self._runtime is None or self._app is None:
             raise RuntimeError("Agent engine is not started")
@@ -409,9 +426,11 @@ class LangGraphAgentEngine:
             HumanMessage(content=content, id=str(uuid.uuid4())),
         )
 
+    # 取消轮次。
     async def cancel_turn(self, context: SessionContext, turn_id: str) -> None:
         global_task_manager.cancel_turn(context.session_id, turn_id, reason="gateway_cancelled")
 
+    # 删除会话。
     async def delete_session(self, context: SessionContext) -> None:
         self._session_model_profiles.pop(context.storage_key, None)
         self._session_thinking_enabled.pop(context.storage_key, None)
@@ -426,6 +445,7 @@ class LangGraphAgentEngine:
                     user_id=context.user_id,
                 )
 
+    # 应用待处理的上下文精简请求。
     async def _apply_pending_snips(self, context: SessionContext) -> None:
         if self._app is None:
             return
@@ -467,6 +487,7 @@ class LangGraphAgentEngine:
                 message.additional_kwargs["_snip_applied"] = True
                 return
 
+    # 在限定时间内等待任务。
     async def _await_bounded(
         self,
         awaitable: Awaitable[Any],
@@ -486,6 +507,7 @@ class LangGraphAgentEngine:
             raise asyncio.TimeoutError(f"{task_name} exceeded {timeout_s:g}s")
         return task.result()
 
+    # 取消后台任务。
     async def _cancel_background_task(self, task: asyncio.Task[Any]) -> None:
         if task.done():
             self._consume_background_task(task)
@@ -503,10 +525,12 @@ class LangGraphAgentEngine:
         for abandoned in pending:
             self._detach_background_task(abandoned)
 
+    # 解除后台任务跟踪。
     def _detach_background_task(self, task: asyncio.Task[Any]) -> None:
         self._abandoned_tasks.add(task)
         task.add_done_callback(self._consume_background_task)
 
+    # 回收后台任务结果。
     def _consume_background_task(self, task: asyncio.Task[Any]) -> None:
         self._abandoned_tasks.discard(task)
         self._background_tasks.discard(task)
@@ -517,6 +541,7 @@ class LangGraphAgentEngine:
         except asyncio.CancelledError:
             return
 
+    # 调度聊天记录持久化。
     def _schedule_transcript_persistence(
         self,
         record_transcript: Callable[..., Awaitable[Any]],
@@ -539,6 +564,7 @@ class LangGraphAgentEngine:
         self._background_tasks.add(task)
         task.add_done_callback(self._consume_background_task)
 
+    # 尽力保存聊天记录并隔离保存异常。
     async def _persist_transcript_best_effort(
         self,
         record_transcript: Callable[..., Awaitable[Any]],
@@ -568,6 +594,7 @@ class LangGraphAgentEngine:
                 str(error),
             )
 
+    # 关闭组件并释放资源。
     async def close(self) -> None:
         if not self._started:
             return
@@ -596,6 +623,7 @@ class LangGraphAgentEngine:
         self._started = False
 
 
+# 区分内部辅助模型调用与公开事件。
 def _is_internal_model_event(metadata: dict) -> bool:
     """Keep compaction/model-maintenance streams out of the public chat."""
     return bool(

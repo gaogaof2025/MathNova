@@ -1,4 +1,4 @@
-"""In-process live delivery backed by the durable Gateway event log."""
+# 文件职责：通过异步队列分发持久化网关事件，支持订阅和中断。
 
 from __future__ import annotations
 
@@ -22,9 +22,11 @@ class _Subscription:
     session_id: str | None
 
 
+# 通过异步队列分发持久化网关事件，支持订阅和中断。
 class GatewayEventSubscription:
     """An authenticated live subscription whose ownership stays in the Gateway."""
 
+    # 初始化依赖与内部状态。
     def __init__(
         self,
         broker: "GatewayEventBroker",
@@ -36,9 +38,11 @@ class GatewayEventSubscription:
         self._queue = queue
         self._closed = False
 
+    # 返回异步迭代器。
     def __aiter__(self) -> "GatewayEventSubscription":
         return self
 
+    # 等待下一条订阅事件。
     async def __anext__(self) -> GatewayEvent:
         if self._closed:
             raise StopAsyncIteration
@@ -49,6 +53,7 @@ class GatewayEventSubscription:
             )
         return event
 
+    # 关闭组件并释放资源。
     async def close(self) -> None:
         if self._closed:
             return
@@ -56,11 +61,14 @@ class GatewayEventSubscription:
         self._broker.unsubscribe(self._subscription_id)
 
 
+# 通过异步队列分发持久化网关事件，支持订阅和中断。
 class GatewayEventBroker:
+    # 初始化依赖与内部状态。
     def __init__(self) -> None:
         self._subscriptions: dict[int, _Subscription] = {}
         self._next_id = 1
 
+    # 注册实时事件订阅。
     def subscribe(
         self,
         *,
@@ -76,9 +84,11 @@ class GatewayEventBroker:
         self._subscriptions[subscription_id] = _Subscription(queue, turn_id, session_id)
         return subscription_id, queue
 
+    # 注销订阅并释放资源。
     def unsubscribe(self, subscription_id: int) -> None:
         self._subscriptions.pop(subscription_id, None)
 
+    # 创建异步事件订阅对象。
     def open_subscription(
         self,
         *,
@@ -93,6 +103,7 @@ class GatewayEventBroker:
         )
         return GatewayEventSubscription(self, subscription_id, queue)
 
+    # 向匹配的订阅队列分发事件。
     def publish(self, event: GatewayEvent) -> int:
         dropped = 0
         for subscription in tuple(self._subscriptions.values()):
@@ -113,6 +124,7 @@ class GatewayEventBroker:
                 dropped += 1
         return dropped
 
+    # 通知所有订阅者事件流中断。
     def interrupt_all(self) -> int:
         """Wake live subscribers so network adapters force a durable replay."""
         interrupted = 0

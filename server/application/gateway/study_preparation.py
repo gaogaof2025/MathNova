@@ -1,3 +1,4 @@
+# 文件职责：恢复学习状态、选择主题及模式、准备情绪历史和引导会话，并保存教学快照。
 """Shared per-turn preparation for Gateway and independent workers."""
 from __future__ import annotations
 
@@ -17,10 +18,13 @@ from server.application.gateway.dispatch import TurnTask
 logger = logging.getLogger(__name__)
 
 
+# 恢复学习状态、选择主题及模式、准备情绪历史和引导会话，并保存教学快照。
 class StudyPreparation:
+    # 初始化依赖与内部状态。
     def __init__(self, repository):
         self.repository = repository
 
+    # 读取最近情绪支持记录。
     async def _emotion_history(self, context: SessionContext) -> tuple[SupportTurn, ...]:
         recent = await asyncio.to_thread(
             self.repository.recent_completed_turns,
@@ -44,6 +48,7 @@ class StudyPreparation:
             ))
         return tuple(reversed(history))
 
+    # 生成教学状态及引导方案快照。
     @staticmethod
     def _learning_snapshot(task: TurnTask) -> dict[str, Any]:
         guided_session = task.teaching_materials.guided_session
@@ -61,6 +66,7 @@ class StudyPreparation:
             "guided_session_status": str(guided_session.get("status") or "active"),
         }
 
+    # 准备教学任务并校验执行权后保存快照。
     async def _prepare_routed_study_turn(self, task: TurnTask) -> TurnTask:
         task = await self._prepare_study_task(task)
         from server.application.worker.fencing import current_turn_execution_context
@@ -75,6 +81,7 @@ class StudyPreparation:
             raise asyncio.CancelledError
         return task
 
+    # 恢复学习状态并组装教学材料。
     async def _prepare_study_task(self, task: TurnTask) -> TurnTask:
         context = task.context
         user_text = task.user_text if task.user_text is not None else task.content
@@ -85,6 +92,7 @@ class StudyPreparation:
             profile = factory.config.profile(task.model_profile)
             if not factory.profile_available(task.model_profile):
                 raise ValueError(f"模型 {profile.label} 暂不可用，请联系管理员配置模型服务。")
+        # 恢复历史教学信息，优先使用本轮学生的选择。
         previous_context, progress = await asyncio.to_thread(
             self.repository.latest_learning_state, context.session_id
         )
@@ -101,6 +109,7 @@ class StudyPreparation:
             and previous_context is not None
             and task.learning_context.mode != previous_context.mode
         )
+        # 更换主题后重置旧主题的进度。
         if topic_changed:
             progress = None
         if previous_context is not None and previous_context.mode == "socratic" and (topic_changed or mode_changed):
@@ -123,6 +132,7 @@ class StudyPreparation:
                     raise TeachingConfigurationError(
                         f"学习主题不可用：“{learning_context.topic_name or learning_context.topic_id}”，请重新选择主题。"
                     )
+        # 仅引导模式创建或恢复专属引导会话。
         guided_session: dict[str, Any] = {}
         if learning_context is not None and learning_context.mode == "socratic":
             guided_blueprint = await asyncio.to_thread(
@@ -139,6 +149,7 @@ class StudyPreparation:
                 first_message=user_text,
                 guided_blueprint=guided_blueprint,
             )
+        # 知识掌握查询异常时使用空数据。
         mastery = {}
         read_mastery = getattr(self.repository, "concept_mastery", None)
         if read_mastery is not None:

@@ -1,3 +1,4 @@
+# 文件职责：封装任务及授权信息，提供统一调度协议和 asyncio 进程内实现。
 """Turn-dispatch boundary with the current in-process adapter."""
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class TurnTask:
     security_version: int = 0
 
 
+# 封装任务及授权信息，提供统一调度协议和 asyncio 进程内实现。
 class TurnDispatcher(Protocol):
     """Schedules persisted turn work without exposing an execution transport."""
 
@@ -54,6 +56,7 @@ class TurnDispatcher(Protocol):
 
     async def cancel(self, turn_id: str) -> None: ...
 
+    # 关闭组件并释放资源。
     async def close(self, *, force: bool = False, grace_s: float = 0) -> None: ...
 
     def active_count(self) -> int: ...
@@ -62,9 +65,11 @@ class TurnDispatcher(Protocol):
 TurnTaskHandler = Callable[[TurnTask], Awaitable[None]]
 
 
+# 封装任务及授权信息，提供统一调度协议和 asyncio 进程内实现。
 class InProcessTurnDispatcher:
     """Memory adapter that preserves the current single-process asyncio behavior."""
 
+    # 初始化依赖与内部状态。
     def __init__(self, execute: TurnTaskHandler) -> None:
         self._execute = execute
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -78,6 +83,7 @@ class InProcessTurnDispatcher:
             lambda completed, turn_id=task.turn_id: self._discard(turn_id, completed)
         )
 
+    # 清理完成任务的引用。
     def _discard(self, turn_id: str, completed: asyncio.Task[None]) -> None:
         if self._tasks.get(turn_id) is completed:
             self._tasks.pop(turn_id, None)
@@ -95,6 +101,7 @@ class InProcessTurnDispatcher:
         if task is not None:
             await asyncio.wait((task,))
 
+    # 关闭组件并释放资源。
     async def close(self, *, force: bool = False, grace_s: float = 0) -> None:
         tasks = [task for task in self._tasks.values() if not task.done()]
         pending = set(tasks)

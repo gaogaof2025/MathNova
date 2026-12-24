@@ -1,4 +1,4 @@
-"""Image-analysis orchestration: resolve, route, invoke providers, assemble."""
+"""Image-analysis orchestration: resolve, run OCR and VLM, assemble."""
 
 from __future__ import annotations
 
@@ -22,24 +22,20 @@ from server.runtime.tools.vision.contracts import (
     VisionError,
     VisionErrorCode,
     VisionModelResult,
-    VisionSignals,
 )
 from server.runtime.tools.vision.input_resolver import ImageInputResolver, session_uploads_root
 from server.runtime.tools.vision.providers import (
-    NullVisionSignalProvider,
     OCRProvider,
     UnavailableOCRProvider,
     UnavailableVLMProvider,
     VLMProvider,
-    VisionSignalProvider,
 )
-from server.runtime.tools.vision.router import VisionTaskRouter
 from server.runtime.tools.vision.safety import ImageSafetyLimits
 
 
 _TRUNCATION_MARKER = "\n\n[输出已截断]"
 # 为整套流程设置 85 秒的时间预算
-_SERVICE_TIMEOUT_S = 125.0
+_SERVICE_TIMEOUT_S = 85.0
 # 单次 OCR 调用最多等待 20 秒
 _OCR_TIMEOUT_S = 20.0
 # 单次视觉模型调用最多等待 75 秒
@@ -95,17 +91,13 @@ class ImageAnalyzeService:
         self,
         *,
         resolver: ImageInputResolver,
-        router: VisionTaskRouter | None = None,
         ocr_provider: OCRProvider | None = None,
         vlm_provider: VLMProvider | None = None,
-        signal_provider: VisionSignalProvider | None = None,
         result_max_chars: int = 20_000,
     ) -> None:
         self.resolver = resolver
-        self.router = router or VisionTaskRouter()
         self.ocr_provider = ocr_provider or UnavailableOCRProvider()
         self.vlm_provider = vlm_provider or UnavailableVLMProvider()
-        self.signal_provider = signal_provider or NullVisionSignalProvider()
         self.result_max_chars = max(500, result_max_chars)
 
     async def analyze(
@@ -116,50 +108,46 @@ class ImageAnalyzeService:
     ) -> ImageAnalyzeResponse:
         deadline = time.monotonic() + _SERVICE_TIMEOUT_S
         asset = await asyncio.to_thread(self.resolver.resolve, request.image)
-        signals = await self._detect_signals(asset) if request.task == "auto" else None
-        decision = self.router.route(
-            request.task,
-            signals,
-            has_question=bool((request.question or "").strip()),
-        )
+        task = request.task
+        if task == "auto":
+            task = "question" if (request.question or "").strip() else "describe"
         if before_provider is not None:
-            await before_provider(asset, decision.route, decision.task_executed)
+            await before_provider(asset, "fusion", task)
 
         ocr: OCRResult | None = None
         model_result: VisionModelResult | None = None
         warnings: list[str] = []
-        executed_task, executed_route = decision.task_executed, decision.route
-        if decision.route in {"ocr", "fusion"}:
-            try:
-                ocr = await self._provider_with_timeout(
-                    self._extract_ocr(asset, request.language),
-                    min(_OCR_TIMEOUT_S, deadline - time.monotonic()),
-                )
-            except VisionError as error:
-                if decision.route != "fusion" or error.code not in _DEGRADABLE_ERRORS:
-                    raise
-                warnings.append(f"基础 OCR 不可用（{error.code.value}），继续使用视觉模型识别。")
-                executed_route = "vlm"
-        if decision.route in {"vlm", "fusion"}:
-            try:
-                model_result = await self._provider_with_timeout(
-                    self._analyze_vlm(
-                        asset,
-                        task=decision.task_executed,
-                        question=request.question,
-                        language=request.language,
-                        ocr_context=ocr,
-                    ),
-                    min(_VLM_TIMEOUT_S, deadline - time.monotonic()),
-                )
-            except VisionError as error:
-                if ocr is None or error.code not in _DEGRADABLE_ERRORS:
-                    raise
-                warnings.append(
-                    f"{error.message}（{error.code.value}）。已保留基础 OCR 结果；"
-                    "语义描述、结构提取或问题解答未完成。"
-                )
-                executed_task, executed_route = "ocr", "ocr"
+        executed_task, executed_route = task, "fusion"
+        # 固定先识别文字，再让视觉模型结合原图、识别结果及用户问题分析。
+        try:
+            ocr = await self._provider_with_timeout(
+                self._extract_ocr(asset, request.language),
+                min(_OCR_TIMEOUT_S, deadline - time.monotonic()),
+            )
+        except VisionError as error:
+            if error.code not in _DEGRADABLE_ERRORS:
+                raise
+            warnings.append(f"基础 OCR 不可用（{error.code.value}），继续使用视觉模型识别。")
+            executed_route = "vlm"
+        try:
+            model_result = await self._provider_with_timeout(
+                self._analyze_vlm(
+                    asset,
+                    task=task,
+                    question=request.question,
+                    language=request.language,
+                    ocr_context=ocr,
+                ),
+                min(_VLM_TIMEOUT_S, deadline - time.monotonic()),
+            )
+        except VisionError as error:
+            if ocr is None or error.code not in _DEGRADABLE_ERRORS:
+                raise
+            warnings.append(
+                f"{error.message}（{error.code.value}）。已保留基础 OCR 结果；"
+                "语义描述、结构提取或问题解答未完成。"
+            )
+            executed_task, executed_route = "ocr", "ocr"
 
         raw_summary, raw_markdown = self._content_for(ocr, model_result)
         max_chars = min(request.max_chars, self.result_max_chars)
@@ -231,16 +219,6 @@ class ImageAnalyzeService:
                 VisionErrorCode.PROVIDER_TIMEOUT, "图片识别组件处理超时"
             ) from None
 
-    async def _detect_signals(self, asset: Any) -> VisionSignals:
-        value = await self.signal_provider.detect(asset)
-        try:
-            return VisionSignals.model_validate(value)
-        except ValidationError as error:
-            raise VisionError(
-                VisionErrorCode.INVALID_PROVIDER_RESPONSE,
-                "视觉信号 provider 返回了无效结构",
-            ) from error
-
     async def _extract_ocr(self, asset: Any, language: Any) -> OCRResult:
         value = await self.ocr_provider.extract(asset, language=language)
         try:
@@ -295,7 +273,6 @@ class ImageAnalyzeService:
 def build_image_analyze_service(*, context: SessionContext) -> ImageAnalyzeService:
     from server.runtime.tools.vision.config import get_vision_config
     from server.runtime.tools.vision.ocr import RapidOCRProvider
-    from server.runtime.tools.vision.signals import OpenCVSignalProvider
     from server.runtime.tools.vision.vlm import ModelRuntimeVLMProvider
 
     config = get_vision_config()
@@ -324,6 +301,5 @@ def build_image_analyze_service(*, context: SessionContext) -> ImageAnalyzeServi
             send_ocr_context=config.vlm.send_ocr_context,
             billing_config=config.vlm,
         ),
-        signal_provider=OpenCVSignalProvider(),
         result_max_chars=config.result.max_chars,
     )

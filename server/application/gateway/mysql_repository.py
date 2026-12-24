@@ -1,8 +1,5 @@
-"""Synchronous GatewayRepository-compatible facade backed exclusively by MySQL.
+# 文件职责：使用 MySQL 保存轮次、事件、学习状态、引导会话及教学目录。
 
-The Gateway calls repository methods from worker threads, so this facade owns a
-short SQLAlchemy transaction per command while the schema remains Alembic-only.
-"""
 from __future__ import annotations
 
 import json
@@ -58,7 +55,9 @@ def _learning_state(
     return state
 
 
+# 使用 MySQL 保存轮次、事件、学习状态、引导会话及教学目录。
 class MySQLGatewayRepository:
+    # 初始化依赖与内部状态。
     def __init__(
         self,
         url: str,
@@ -75,14 +74,17 @@ class MySQLGatewayRepository:
         self.knowledge_point_prompt_budget = max(1, knowledge_point_prompt_budget)
         self.quota_service = QuotaService(self._engine) if quota_enforcement else None
 
+    # 获取事务上下文。
     def _runtime_begin(self):
         return self._engine.begin()
 
+    # 按轮次标识查询数据库行。
     def _row(self, turn_id: str) -> dict[str, Any] | None:
         with self._engine.connect() as c:
             row = c.execute(text("SELECT * FROM nlp_turns WHERE id=:id"), {"id": turn_id}).mappings().first()
             return dict(row) if row else None
 
+    # 将数据库行转换成轮次记录。
     def _record(self, row: dict[str, Any]) -> TurnRecord:
         state = self._json(row.get("learning_state_json") or {})
         guided = None
@@ -113,6 +115,7 @@ class MySQLGatewayRepository:
             completed_at=row.get("completed_at"),
         )
 
+    # 确保存在会话记录。
     @staticmethod
     def _ensure_conversation(
         connection: Connection,
@@ -157,6 +160,7 @@ class MySQLGatewayRepository:
         if identity["workspace_id"] != workspace_id or identity["owner_user_id"] != user_id:
             raise PermissionError("conversation identity does not match the current session")
 
+    # 创建轮次及处理幂等请求。
     def create_turn(
         self,
         *,
@@ -269,6 +273,7 @@ class MySQLGatewayRepository:
             )
         return record, False
 
+    # 更新轮次状态、回答和错误信息。
     def update_turn(self, turn_id: str, status: TurnStatus, *, final_text=None, error_kind=None, error_message=None, dispatch_payload: str | None = None, expected_claim_generation: int | None = None, reply_route: str | None = None) -> TurnRecord:
         terminal = status in {TurnStatus.COMPLETED, TurnStatus.FAILED, TurnStatus.CANCELLED, TurnStatus.INTERRUPTED}
         preserve_terminal = False
@@ -355,6 +360,7 @@ class MySQLGatewayRepository:
             ), {"u": user_id, "w": workspace_id}).all()
         return dict(rows)
 
+    # 记录知识掌握情况。
     def record_concept_mastery(self, *, turn_id: str, user_id: str, workspace_id: str, assessments: list[dict]) -> None:
         with self._runtime_begin() as c:
             allowed = c.execute(text(
@@ -369,6 +375,7 @@ class MySQLGatewayRepository:
                     "VALUES(:id,:concept,:status,:evidence) ON DUPLICATE KEY UPDATE turn_id=turn_id"
                 ), {"id": turn_id, **assessment})
 
+    # 设置轮次学习快照。
     def set_turn_learning_state(
         self,
         turn_id: str,
@@ -413,10 +420,12 @@ class MySQLGatewayRepository:
             storage.finalize(reservation, reconcile=True)
         return True
 
+    # 读取轮次。
     def get_turn(self, turn_id: str) -> TurnRecord | None:
         row = self._row(turn_id)
         return self._record(row) if row else None
 
+    # 申请轮次取消请求。
     def request_turn_cancellation(
         self, *, turn_id: str, requested_by: str, reason: str = "user_requested"
     ) -> TurnRecord | None:
@@ -460,6 +469,7 @@ class MySQLGatewayRepository:
             row = c.execute(text("SELECT * FROM nlp_turns WHERE user_id=:u AND conversation_id=:s AND idempotency_key=:k"), {"u": user_id, "s": session_id, "k": idempotency_key}).mappings().first()
         return self._record(dict(row)) if row else None
 
+    # 分配序号并持久化事件。
     def append_event(self, *, turn_id: str, session_id: str, event_type: GatewayEventType, payload=None, expected_claim_generation: int | None = None) -> GatewayEvent:
         with self._runtime_begin() as c:
             current_generation = c.execute(
@@ -492,11 +502,13 @@ class MySQLGatewayRepository:
             storage.finalize(storage_reservation, reconcile=True)
         return GatewayEvent(event_id=event_id, turn_id=turn_id, session_id=session_id, sequence=sequence, type=event_type, payload=payload or {})
 
+    # 读取指定序号之后的历史事件。
     def events_after(self, turn_id: str, *, after_sequence: int = 0, limit: int = 500) -> list[GatewayEvent]:
         with self._engine.connect() as c:
             rows = c.execute(text("SELECT e.*, t.conversation_id FROM nlp_turn_events e JOIN nlp_turns t ON t.id=e.turn_id WHERE e.turn_id=:id AND e.sequence>:after ORDER BY e.sequence LIMIT :limit"), {"id": turn_id, "after": max(0, after_sequence), "limit": min(max(1, limit), 2000)}).mappings().all()
         return [GatewayEvent(event_id=r["id"], turn_id=turn_id, session_id=r["conversation_id"], sequence=r["sequence"], type=GatewayEventType(r["event_type"]), created_at=r["created_at"], payload=self._json(r["payload_json"])) for r in rows]
 
+    # 确保事件存在，支持幂等恢复。
     def ensure_event(self, *, turn_id: str, session_id: str, event_type: GatewayEventType, payload=None, expected_claim_generation: int | None = None) -> GatewayEvent:
         existing = next((e for e in self.events_after(turn_id, limit=2000) if e.type == event_type), None)
         return existing or self.append_event(turn_id=turn_id, session_id=session_id, event_type=event_type, payload=payload, expected_claim_generation=expected_claim_generation)
@@ -510,11 +522,13 @@ class MySQLGatewayRepository:
             ), {"session": session_id, "user": user_id, "workspace": workspace_id}).mappings().first()
         return {"summary": row["summary"], "version": row["version"]} if row else {"summary": None, "version": 0}
 
+    # 列出轮次列表。
     def list_turns(self, session_id: str, *, limit: int = 100) -> list[TurnRecord]:
         with self._engine.connect() as c:
             rows = c.execute(text("SELECT * FROM nlp_turns WHERE conversation_id=:s ORDER BY created_at DESC LIMIT :limit"), {"s": session_id, "limit": min(max(1, limit), 500)}).mappings().all()
         return [self._record(dict(r)) for r in rows]
 
+    # 查询近期已完成轮次。
     def recent_completed_turns(
         self, session_id: str, *, user_id: str, workspace_id: str, limit: int = 3,
     ) -> list[TurnRecord]:
@@ -529,6 +543,7 @@ class MySQLGatewayRepository:
             ).mappings().all()
         return [self._record(dict(row)) for row in rows]
 
+    # 列出提问统计记录。
     def list_question_turns(self, *, workspace_id: str, since: str, timezone_name: str = "UTC") -> list[dict[str, Any]]:
         """Teacher read model: structured question rows for analytics.
 
@@ -597,6 +612,7 @@ class MySQLGatewayRepository:
             )
         return result
 
+    # 列出学生用户标识。
     def list_student_user_ids(self) -> set[str]:
         """Return active users with a currently effective student role."""
         with self._engine.connect() as c:
@@ -644,6 +660,7 @@ class MySQLGatewayRepository:
             )
         return result
 
+    # 查询最新学习状态。
     def latest_learning_state(self, session_id: str, *, exclude_turn_id: str | None = None):
         with self._engine.connect() as connection:
             row = connection.execute(
@@ -662,6 +679,7 @@ class MySQLGatewayRepository:
             LearningProgress.model_validate(state["progress"]) if state.get("progress") else None,
         )
 
+    # 解析存储的 JSON 数据。
     @staticmethod
     def _json(value: Any) -> Any:
         return value if isinstance(value, (dict, list)) else (json.loads(value) if value else {})
@@ -670,11 +688,13 @@ class MySQLGatewayRepository:
         state = self._json(row["state_json"])
         return {"id": row["id"], "session_id": row["conversation_id"], "workspace_id": row["workspace_id"], "user_id": row["user_id"], "topic_id": row["topic_id"], "status": row["status"], "objective": row["objective"], "attempts": int(row["attempts"]), "guided_blueprint": self._json(row["blueprint_snapshot_json"]), "created_at": row["created_at"], "updated_at": row["updated_at"], "completed_at": row["completed_at"], **state}
 
+    # 查询活跃引导教学会话。
     def active_guided_session(self, *, session_id: str, topic_id: str):
         with self._engine.connect() as c:
             row = c.execute(text("SELECT * FROM nlp_guided_sessions WHERE conversation_id=:s AND topic_id=:t AND status='active' ORDER BY created_at DESC LIMIT 1"), {"s": session_id, "t": topic_id}).mappings().first()
         return self._guided(row) if row else None
 
+    # 启动或恢复引导教学会话。
     def start_or_resume_guided_session(self, *, session_id: str, workspace_id: str, user_id: str, topic_id: str, first_message: str, guided_blueprint=None):
         with self._runtime_begin() as c:
             row = c.execute(text("SELECT * FROM nlp_guided_sessions WHERE conversation_id=:s AND topic_id=:t AND status='active' ORDER BY created_at DESC LIMIT 1 FOR UPDATE"), {"s": session_id, "t": topic_id}).mappings().first()
@@ -687,6 +707,7 @@ class MySQLGatewayRepository:
                 c.execute(text("INSERT INTO nlp_guided_sessions(id,conversation_id,workspace_id,user_id,topic_id,status,objective,attempts,state_json,blueprint_snapshot_json) VALUES(:id,:s,:w,:u,:t,'active',:objective,0,:state,:blueprint)"), {"id": record_id, "s": session_id, "w": workspace_id, "u": user_id, "t": topic_id, "objective": first_message, "state": json.dumps({"stage": "opening", "learner_responses": [], "known_concepts": [], "misconceptions": [], "last_question": ""}, ensure_ascii=False), "blueprint": json.dumps(guided_blueprint or {}, ensure_ascii=False)})
         return self.active_guided_session(session_id=session_id, topic_id=topic_id) or {}
 
+    # 推进引导教学会话。
     def advance_guided_session(self, guided_session_id: str, *, tutor_message: str, known_concepts: object = None, misconceptions: object = None, completed: bool = False):
         known = [str(item)[:300] for item in known_concepts if str(item).strip()][:30] if isinstance(known_concepts, list) else []
         mistakes = [str(item)[:300] for item in misconceptions if str(item).strip()][:20] if isinstance(misconceptions, list) else []
@@ -696,6 +717,7 @@ class MySQLGatewayRepository:
             state = self._json(row["state_json"])
             state.update({"stage": "completed" if completed else "awaiting_learner_response", "known_concepts": known, "misconceptions": mistakes, "last_question": tutor_message[:2000]})
             c.execute(text("UPDATE nlp_guided_sessions SET status=:status,state_json=:state,completed_at=CASE WHEN :completed THEN UTC_TIMESTAMP(6) ELSE NULL END WHERE id=:id"), {"id": guided_session_id, "status": "completed" if completed else "active", "state": json.dumps(state, ensure_ascii=False), "completed": completed})
+    # 更新轮次引导状态。
     def update_turn_guided_status(self, turn_id: str, *, status: str) -> None:
         with self._runtime_begin() as c:
             turn = c.execute(text("SELECT user_id FROM nlp_turns WHERE id=:id FOR UPDATE"), {"id": turn_id}).mappings().first()
@@ -710,10 +732,12 @@ class MySQLGatewayRepository:
             )
             c.execute(text("UPDATE nlp_turns SET learning_state_json=JSON_SET(COALESCE(learning_state_json, JSON_OBJECT()), '$.guided_session_status', :status) WHERE id=:id"), {"id": turn_id, "status": status})
             storage.finalize(reservation, reconcile=True)
+    # 结束引导教学会话。
     def end_guided_sessions(self, *, session_id: str, status: str = "cancelled") -> int:
         if status not in {"completed", "cancelled", "expired"}: raise ValueError("invalid guided session terminal status")
         with self._runtime_begin() as c:
             return c.execute(text("UPDATE nlp_guided_sessions SET status=:status,completed_at=UTC_TIMESTAMP(6) WHERE conversation_id=:s AND status='active'"), {"s": session_id, "status": status}).rowcount
+    # 清理过期引导教学会话。
     def expire_guided_sessions(self, *, session_id: str, idle_minutes: int = 30) -> int:
         with self._runtime_begin() as c:
             return c.execute(text("UPDATE nlp_guided_sessions SET status='expired',completed_at=UTC_TIMESTAMP(6) WHERE conversation_id=:s AND status='active' AND updated_at < :cutoff"), {"s": session_id, "cutoff": _now() - timedelta(minutes=max(1, idle_minutes))}).rowcount
@@ -731,10 +755,12 @@ class MySQLGatewayRepository:
 
 
 
+    # 读取用户设置。
     def get_user_settings(self, user_id: str):
         with self._engine.connect() as c: row = c.execute(text("SELECT revision,preferences_json,updated_at FROM nlp_user_preferences WHERE user_id=:id"), {"id": user_id}).mappings().first()
         return {"revision": int(row["revision"]), "settings": {k: v for k, v in self._json(row["preferences_json"]).items() if k == "default_workspace_id"}, "updated_at": row["updated_at"]} if row else {"revision": 0, "settings": {}, "updated_at": None}
 
+    # 更新用户设置。
     def update_user_settings(self, user_id: str, changes: dict[str, Any]):
         from server.modules.preferences.repository import update
         if "default_workspace_id" in changes:
@@ -748,6 +774,7 @@ class MySQLGatewayRepository:
 
 
 
+    # 删除会话。
     def delete_session(self, session_id: str) -> None:
         with self._runtime_begin() as c:
             # Fence a concurrent summary commit on the same conversation row.
@@ -775,6 +802,7 @@ class MySQLGatewayRepository:
             ), {"s": session_id})
 
 
+    # 查询最新事件序号。
     def latest_event_sequence(self, turn_id: str) -> int:
         with self._engine.connect() as c: return int(c.execute(text("SELECT COALESCE(MAX(sequence),0) FROM nlp_turn_events WHERE turn_id=:id"), {"id": turn_id}).scalar_one())
     def recover_interrupted(self):
@@ -783,19 +811,23 @@ class MySQLGatewayRepository:
             for turn_id in rows:
                 c.execute(text("UPDATE nlp_turns SET status='interrupted',error_kind='gateway_restart',error_message='Gateway restarted before the turn completed.',completed_at=UTC_TIMESTAMP(6) WHERE id=:id"), {"id": turn_id})
         return [self.get_turn(turn_id) for turn_id in rows if self.get_turn(turn_id) is not None]
+    # 清理过期事件。
     def prune_events(self, *, retention_days: int, max_events_per_session: int, now: datetime | None = None):
         cutoff = (now or _now()) - timedelta(days=max(1, retention_days))
         with self._runtime_begin() as c:
             compacted = c.execute(text("DELETE e FROM nlp_turn_events e JOIN nlp_turns t ON t.id=e.turn_id WHERE e.created_at < :cutoff AND t.status IN ('completed','failed','cancelled','interrupted') AND e.event_type NOT IN ('message.completed','turn.completed','turn.failed','turn.cancelled')"), {"cutoff": cutoff}).rowcount
             remaining = int(c.execute(text("SELECT COUNT(*) FROM nlp_turn_events")).scalar_one())
         return {"compacted": int(compacted or 0), "capped": 0, "remaining": remaining}
+    # 刷新仓储接口。
     def flush(self) -> None: return None
+    # 检查组件健康状态。
     def health(self):
         with self._engine.connect() as c: count = int(c.execute(text("SELECT COUNT(*) FROM nlp_turn_events")).scalar_one())
         return {"database": "mysql", "durable_events": count}
 
     # Normalized teaching read/write path. The compat projection is deliberately
     # not consulted: catalog revision and entity rows are authoritative here.
+    # 确保存在工作空间。
     def _ensure_workspace(self, connection: Any, workspace_id: str) -> None:
         connection.execute(
             text(
@@ -805,12 +837,14 @@ class MySQLGatewayRepository:
             {"id": workspace_id, "slug": workspace_id[:64], "name": workspace_id[:128]},
         )
 
+    # 解析存储的 JSON 数据。
     @staticmethod
     def _json(value: Any) -> Any:
         if isinstance(value, (dict, list)):
             return value
         return json.loads(value) if value else {}
 
+    # 读取教学目录。
     def get_teaching_catalog(self, workspace_id: str):
         with self._engine.connect() as connection:
             catalog = connection.execute(
@@ -876,6 +910,7 @@ class MySQLGatewayRepository:
         }
         return {"workspace_id": workspace_id, "revision": int(catalog["revision"]), "updated_at": catalog["updated_at"], "catalog": value}
 
+    # 更新教学目录。
     def update_teaching_catalog(self, workspace_id: str, catalog: dict[str, Any]):
         groups = {
             "guided": list(catalog.get("guided_blueprints", [])),
@@ -951,9 +986,11 @@ class MySQLGatewayRepository:
             raise TeachingConfigurationError(f"主题“{topic_id}”的知识点内容超过提示词预算")
         return {"id": topic_id, "name": topic.get("name", topic_id), "description": topic.get("description", ""), "knowledge_points": points}
 
+    # 选择引导教学方案。
     def select_guided_blueprint(self, *, workspace_id: str, topic_id: str):
         return next((item for item in self.get_teaching_catalog(workspace_id)["catalog"]["guided_blueprints"] if item.get("topic_id") == topic_id and item.get("status", "enabled") == "enabled"), None)
 
+    # 关闭组件并释放资源。
     def close(self) -> None:
         if self.quota_service is not None:
             self.quota_service.close()
