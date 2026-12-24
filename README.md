@@ -41,11 +41,6 @@ uv run python main.py serve
 
 查看[个性化教学流程](ARCHITECTURE.md#个性化教学与跨会话记忆)、[代码索引](server/README.md#个性化教学)和[参数配置](configs/agent_config.yaml)。
 
-## 学生账号
-
-学生 ID 为 3～64 位字母或数字，全局唯一，大小写视为相同。密码为 8～128 位，注册时输入两遍。昵称留空时使用规范化后的 ID。账号创建后回到登录页面。管理员可以在用户管理中查看用户名并重置密码。
-
-**老用户切换前**，管理员需要在用户管理中确认原有用户名并告知每位学生。学生使用该用户名和原密码登录，学习记录仍关联已有内部 UUID。
 
 ## 根目录导航
 
@@ -57,7 +52,6 @@ uv run python main.py serve
 | [migrations](migrations/) | MySQL 迁移历史 |
 | [scripts](scripts/) | 数据初始化、运维、验证和评测脚本 |
 | [nginx](nginx/)、[Compose 配置](compose.yaml)、[Dockerfile](Dockerfile) | 反向代理、容器服务及镜像构建 |
-| `deploy/`、`tests/`、`evaluation/`、`docs/` | 本地部署示例、测试、评测及补充资料，部分内容由 Git 忽略 |
 | `.data/`、`logs/` | 运行数据与日志 |
 
 ## 验证
