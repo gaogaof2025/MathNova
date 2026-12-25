@@ -22,6 +22,7 @@ from server.application.gateway.state import TurnExecutionState
 from server.runtime.models.usage import UsageAttributionContext, bind_usage_attribution
 from server.modules.learning import emotional_support
 from server.modules.quota.contracts import FinishTurn
+from server.runtime.agents.turn_graph import build_turn_graph
 
 
 EventSink = Callable[[str, str, GatewayEventType, dict], Awaitable[None]]
@@ -107,6 +108,7 @@ class InProcessTurnExecutor:
         conversation_summaries: Any | None = None,
     ) -> None:
         self._engine = engine
+        self._turn_graph = build_turn_graph(self)
         self._repository = repository
         self._emit = emit
         self._on_turn_completed = on_turn_completed
@@ -366,17 +368,11 @@ class InProcessTurnExecutor:
         route_fields = {}
         if self._conversation_summaries is not None and task.safety_hint is None:
             task = replace(task, conversation_history=await self._conversation_summaries.window(task.context))
-        if task.emotion_routing:
-            task, decision = await self._route_emotional_turn(task)
-            if decision.route == emotional_support.ReplyRoute.STUDY:
-                final_text = await self._run_engine(task)
-                final_text = await self._finalize_learning(task, final_text)
-            else:
-                final_text, decision = await self._respond_to_emotional_turn(task, decision)
-            route_fields["reply_route"] = decision.route.value
-        else:
-            final_text = await self._run_engine(task)
-            final_text = await self._finalize_learning(task, final_text)
+        result = await self._turn_graph.ainvoke({"task": task})
+        task = result["task"]
+        final_text = result["text"]
+        if "decision" in result:
+            route_fields["reply_route"] = result["decision"].route.value
         await check_output(final_text)
         # An engine can suppress CancelledError and return after the deadline.
         # Never persist that late answer or schedule work for it.

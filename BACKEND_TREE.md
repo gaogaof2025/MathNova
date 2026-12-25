@@ -184,22 +184,12 @@ MathNova/
     │   │   ├── context.py  # 定义讲解与引导上下文、教学材料和学习进度
     │   │   ├── emotional_support.py  # 判断情绪支持需求并组织回复
     │   │   └── guided_reply.py  # 检查引导式回答并生成修正提示
-    │   ├── memory/  # 跨会话长期学习记忆
-    │   │   ├── __init__.py  # 声明 Python 包并按需导出公开接口
-    │   │   ├── curator.py  # 整理归档提取稳定记忆
-    │   │   ├── extractor.py  # 兼容手动整理历史归档的调用
-    │   │   ├── forgetting.py  # 过期判断及容量淘汰
-    │   │   ├── injection.py  # 选择需要注入当前会话的内容
-    │   │   ├── learning.py  # 学习记忆读写、合并与召回计数
-    │   │   ├── manager.py  # 管理本地记忆文件
-    │   │   ├── mysql_manager.py  # 读写 MySQL 记忆
-    │   │   ├── prompt.py  # 构建记忆相关提示词
-    │   │   ├── recall_gate.py  # 判断召回需求及解析追问指代
-    │   │   ├── reflection.py  # 筛选归纳材料、验证洞察来源
-    │   │   ├── retrieval.py  # 同步向量、限定检索范围及多维评分
-    │   │   ├── runtime.py  # 装配记忆运行环境
-    │   │   ├── service.py  # 协调记忆存取与归档
-    │   │   └── types.py  # 定义记忆配置和数据结构
+    │   ├── memory/  # 上下文压缩归档
+    │   │   ├── __init__.py  # 导出归档接口
+    │   │   ├── manager.py  # 本地压缩归档
+    │   │   ├── mysql_manager.py  # MySQL 压缩归档
+    │   │   ├── runtime.py  # 压缩归档的运行入口
+    │   │   └── types.py  # 归档配置与数据结构
     │   ├── mind_maps/  # 思维导图
     │   │   ├── __init__.py  # 声明 Python 包并按需导出公开接口
     │   │   ├── messages.py  # 组织导图消息与链接
@@ -221,7 +211,8 @@ MathNova/
     │   │   ├── injection.py  # 按当前会话组装教学背景与召回记录
     │   │   ├── jobs.py  # 后台转交已完成轮次、任务去重、租约与重试
     │   │   ├── schemas.py  # 参数约束和候选字段
-    │   │   └── service.py  # 协调提取、历史迁移、记忆反思及索引同步
+    │   │   ├── service.py  # 调度画像及偏好提取和历史迁移
+    │   │   └── summary_retrieval.py  # 检索其他会话最高相似度摘要
     │   ├── preferences/  # 教学偏好
     │   │   ├── __init__.py  # 声明 Python 包并按需导出公开接口
     │   │   ├── repository.py  # 独立更新教学偏好及工作区字段
@@ -310,11 +301,13 @@ MathNova/
     │   │   │   ├── messaging.py  # 定义追加消息的输入和输出
     │   │   │   ├── protocol.py  # 定义工作命令及等待策略
     │   │   │   ├── results.py  # 定义结果、用量和错误结构
+    │   │   │   ├── graph.py  # 专业 Worker 执行子图
     │   │   │   ├── task_manager.py  # 管理并行任务、通知和等待
     │   │   │   └── transcripts.py  # 记录子智能体元数据及独立对话
     │   │   ├── __init__.py  # 声明 Python 包并按需导出公开接口
     │   │   ├── execution.py  # 管理轮次预算、执行限制和终止条件
-    │   │   ├── graph.py  # 组装 LangGraph 工作流和工具节点
+    │   │   ├── graph.py  # 持久化教学图及 Worker 等待子图
+    │   │   ├── turn_graph.py  # 轮次意图分流与回复节点
     │   │   ├── llm_factory.py  # 创建主智能体、子智能体和辅助模型
     │   │   └── state.py  # 定义图状态
     │   ├── context/  # 上下文管理
@@ -375,16 +368,9 @@ MathNova/
     │   │   │   │   ├── policy.v1.1.md  # 规定数学教学策略（对应版本）
     │   │   │   │   ├── policy.v1.2.md  # 规定数学教学策略（对应版本）
     │   │   │   │   └── topic.md  # 注入教学主题信息
-    │   │   │   ├── memory/  # 跨会话长期学习记忆
-    │   │   │   │   ├── curate_request.md  # 处理记忆整理请求
-    │   │   │   │   ├── curator.md  # 整理长期记忆
-    │   │   │   │   └── inject.md  # 注入已召回学习记忆
     │   │   │   ├── personalization/  # 个性化信息提取与注入
     │   │   │   │   ├── extract.md  # 提取候选
     │   │   │   │   ├── inject.md  # 将内部资料转为教学策略
-    │   │   │   │   ├── merge.md  # 比较新旧记忆
-    │   │   │   │   ├── recall_gate.md  # 判断历史信息需求
-    │   │   │   │   └── reflect.md  # 生成有来源的洞察
     │   │   │   ├── retry/  # 异常重试
     │   │   │   │   ├── continue_after_truncation.md  # 截断后继续生成提示词
     │   │   │   │   └── empty_response.md  # 空回复恢复提示词

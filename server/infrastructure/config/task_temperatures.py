@@ -13,9 +13,6 @@ class UtilityTaskTemperatures(BaseModel):
     context_compression: float = Field(0.1, ge=0, le=2)
     conversation_title: float = Field(0.1, ge=0, le=2)
     personalization_extract: float = Field(0.1, ge=0, le=2)
-    memory_recall_gate: float = Field(0.1, ge=0, le=2)
-    memory_merge: float = Field(0.1, ge=0, le=2)
-    memory_reflection: float = Field(0.1, ge=0, le=2)
     mastery_assessment: float = Field(0.1, ge=0, le=2)
     mind_map: float = Field(0.1, ge=0, le=2)
 

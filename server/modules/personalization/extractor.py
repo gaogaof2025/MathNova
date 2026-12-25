@@ -30,7 +30,7 @@ async def ask(name, payload, tokens, timeout=25):
                 ],
                 response_format={"type": "json_object"},
                 max_tokens=tokens,
-                temperature=task_temperature({"extract": "personalization_extract", "recall_gate": "memory_recall_gate", "merge": "memory_merge", "reflect": "memory_reflection"}[name]),
+                temperature=task_temperature("personalization_extract"),
                 config={
                     "metadata": {"compression_internal": True, "model_role": "utility"}
                 },

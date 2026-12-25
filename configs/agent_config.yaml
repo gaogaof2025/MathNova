@@ -334,30 +334,15 @@ model_profiles:
 personalization:
   enabled: true
   extraction_limit: 5
-  retrieval_candidates: 20
-  similarity_threshold: 0.42
-  top_k: 3
-  merge_threshold: 0.78
-  merge_candidates: 3
+  summary_similarity_threshold: 0.6
   evidence_window: 10
   evidence_count: 3
   confidence: 0.8
-  capacity: 200
-  reflection_count: 20
-  reflection_days: 7
-  reflection_group: 5
   extract_tokens: 2048
-  gate_tokens: 256
-  merge_tokens: 512
-  reflect_tokens: 1024
 
-# Session archives and legacy curator.
+# Context compression archives.
 memory:
   enabled: true
-  max_injection_tokens: 6000
-  max_topics: 12
-  recent_archive_tokens: 2000
-  curate_after_archives: 8
 
 # Prompt templates are Markdown assets under server/runtime/prompts/templates.
 # Pin a version here when a versioned template (for example coordinator.v2.md)
@@ -529,9 +514,6 @@ utility_task_temperatures:
   context_compression: 0.1
   conversation_title: 0.1
   personalization_extract: 0.1
-  memory_recall_gate: 0.1
-  memory_merge: 0.1
-  memory_reflection: 0.1
   mastery_assessment: 0.1
   mind_map: 0.1
 

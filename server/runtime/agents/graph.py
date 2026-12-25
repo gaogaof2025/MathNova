@@ -1,45 +1,12 @@
-"""
-Agent 状态图构建模块。
-
-该模块负责编译 LangGraph 状态图，将 Coordinator 节点与工具执行节点
-编排为可持久化的推理流水线，是整个 Agentic 系统的拓扑骨架。
-主要功能包括：
-- 提供 `build_agent()` 工厂函数，构建并返回已编译的 StateGraph 实例。
-- 定义图的结构：Coordinator（决策节点）↔ ToolNode（工具执行节点），
-  通过 `tools_condition` 条件边实现有工具调用时循环、无工具调用时终止。
-- 挂载 MySQL 持久化检查点，使跨 Worker 通知的多次推理
-  能共享同一 session 的历史上下文。
-
-Functions:
-    build_agent()
-        构建、配置并编译 Agentic 状态图。主要步骤：
-        - 以 `AgentState` 为状态类型创建 `StateGraph`。
-        - 注册 `coordinator` 节点（Coordinator 推理逻辑）。
-        - 注册 `tools` 节点（ToolNode，内置 spawn_worker、send_message、task_stop_tool）。
-        - 添加边：START → coordinator；coordinator 经 tools_condition 分叉到 tools 或 END；
-          tools 执行完毕后无条件回到 coordinator。
-        - 创建 SQLite 检查点并挂载到 compile 中，用于跨推理轮次的状态持久化。
-
-Dependencies:
-    - `server.runtime.agents.state.AgentState`: 图的状态类型定义。
-    - `server.runtime.agents.coordinator.node.coordinator_node`: Coordinator 节点的异步推理函数。
-    - `server.runtime.tools.control.worker`: 提供 spawn_worker 与 send_message 工具。
-    - `server.runtime.tools.control.task_stop`: 提供 TaskStop 强制终止工具。
-
-Side effects:
-    - 首次调用时连接已由 Alembic 初始化的 MySQL checkpoint 表。
-    - 返回的编译图实例可直接用于 `ainvoke` / `astream` 等 LangGraph 运行时 API。
-"""
+"""Durable teaching graph with Coordinator, tools and joined Worker result subgraph."""
 from langgraph.graph import StateGraph, START, END
 
 from server.runtime.agents.state import AgentState
-from server.runtime.tools.control.task_stop import task_stop_tool
 from server.runtime.agents.coordinator.node import coordinator_node, get_coordinator_toolset
 from server.infrastructure.database.mysql.config import DatabaseConfig
 from server.infrastructure.database.mysql.engine import create_engine
 from server.infrastructure.database.mysql.langgraph_checkpointer import MySQLCheckpointSaver
 from server.infrastructure.config.settings import settings
-from server.runtime.tools.control.worker import spawn_worker, send_message
 from server.runtime.tools.execution.node import RuntimeToolNode
 from server.runtime.tools.registry.catalog import physical_tool_manager
 from server.infrastructure.observability.tracing import trace_span
@@ -58,7 +25,7 @@ def _route_after_coordinator(state: AgentState):
 def _route_after_tools(state: AgentState):
     """Joined Workers form a runtime barrier, not a prompt-level suggestion."""
     if state.get("runtime_wait_for_workers"):
-        return END
+        return "worker"
     return "coordinator"
 
 
@@ -83,7 +50,7 @@ def _trace_node(name, node):
     return execute
 
 
-async def build_agent():
+async def build_agent(collect_worker_results=None):
     """
     构建并编译 Agentic 状态图。
     Returns:
@@ -96,6 +63,28 @@ async def build_agent():
     workflow.add_node("coordinator", _trace_node("coordinator", coordinator_node))
     workflow.add_node("tools", _trace_node("tools", tool_node))
 
+    async def worker(state: AgentState, config: RunnableConfig):
+        if collect_worker_results is None:
+            return {"runtime_wait_for_workers": True}
+        configurable = config.get("configurable", {})
+        message = await collect_worker_results(
+            configurable["thread_id"], configurable["turn_id"]
+        )
+        return {
+            "messages": [message] if message is not None else [],
+            "runtime_wait_for_workers": message is None,
+        }
+
+    worker_graph = StateGraph(AgentState)
+    worker_graph.add_node("collect_results", _trace_node("worker", worker))
+    worker_graph.add_edge(START, "collect_results")
+    worker_graph.add_edge("collect_results", END)
+    workflow.add_node("worker", worker_graph.compile(checkpointer=False))
+    workflow.add_conditional_edges(
+        "worker",
+        lambda state: END if state.get("runtime_wait_for_workers") else "coordinator",
+        {"coordinator": "coordinator", END: END},
+    )
     workflow.add_edge(START, "coordinator")
     workflow.add_conditional_edges(
         "coordinator",
@@ -105,7 +94,7 @@ async def build_agent():
     workflow.add_conditional_edges(
         "tools",
         _route_after_tools,
-        {"coordinator": "coordinator", END: END},
+        {"coordinator": "coordinator", "worker": "worker"},
     )
 
     # LangGraph state is durable MySQL state; schema ownership stays with Alembic.

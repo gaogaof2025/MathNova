@@ -81,9 +81,14 @@ class LangGraphAgentEngine:
         from server.runtime.agents.coordinator.node import init_snip_tool
 
         self._event_sink = event_sink
-        self._app, self._connection = await build_agent()
-        init_snip_tool(self._app)
         self._runtime = CoordinatorRuntime(global_worker_event_bus, self._invoke)
+        try:
+            self._app, self._connection = await build_agent(self._runtime.collect_worker_results)
+            init_snip_tool(self._app)
+        except BaseException:
+            await self._runtime.close()
+            self._runtime = None
+            raise
         self._started = True
 
     # 构造并传递事件。
@@ -607,10 +612,8 @@ class LangGraphAgentEngine:
             await self._runtime.close()
         from server.runtime.tools.registry.catalog import physical_tool_manager
         from server.modules.sessions.transcripts import global_session_storage
-        from server.modules.memory.runtime import global_memory_runtime
 
         await global_session_storage.close()
-        await global_memory_runtime.close()
         await physical_tool_manager.close()
         if self._connection is not None:
             if hasattr(self._connection, "aclose"):

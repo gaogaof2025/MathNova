@@ -1,4 +1,4 @@
-"""Build a transient, per-turn reference and count only retained messages."""
+"""Build a transient teaching reference using the latest matching session summary."""
 
 import asyncio
 import json
@@ -9,9 +9,7 @@ from contextlib import contextmanager
 
 from langchain_core.messages import SystemMessage
 from sqlalchemy import text
-from server.modules.memory import learning, retrieval
-from server.modules.memory.forgetting import active
-from server.modules.memory.recall_gate import query_for
+from . import summary_retrieval
 from server.modules.preferences import repository as prefs
 from server.modules.preferences.service import teaching_defaults
 from server.modules.student_profile import repository as profiles
@@ -30,8 +28,6 @@ class Reference:
     scope: object
     turn: str
     message: SystemMessage
-    versions: dict
-    counted: bool = False
 
 
 @contextmanager
@@ -62,35 +58,29 @@ def load(scope, mode):
         ):
             facts.setdefault("education_stage", stage(facts["grade"]))
         preferences = teaching_defaults(prefs.load(c, scope.user_id), mode)
-        records = learning.documents(c, scope)
         mastery = c.execute(
-            text("""SELECT concept,status,TIMESTAMPDIFF(SECOND,'1970-01-01',completed_at) AS stamp FROM (
+            text("""SELECT concept,status,completed_at FROM (
            SELECT m.concept,m.status,t.completed_at,ROW_NUMBER() OVER(PARTITION BY m.concept ORDER BY t.completed_at DESC,t.id DESC) AS rn
            FROM nlp_student_concept_mastery m JOIN nlp_turns t ON t.id=m.turn_id
            WHERE t.user_id=:u AND t.workspace_id=:w AND t.status='completed' AND COALESCE(t.reply_route,'study')='study'
            ) ranked WHERE rn=1 ORDER BY completed_at DESC LIMIT 30"""),
             dict(u=scope.user_id, w=scope.workspace_id),
         ).all()
-        for mid, d in records.items():
-            if d["category"] in ("learning_difficulty", "common_error") and any(
-                status == "mastered"
-                and concept in d["content"]
-                and stamp is not None
-                and float(stamp) > d["confirmed_at"]
-                for concept, status, stamp in mastery
-            ):
-                d["status"] = "superseded"
-        records = {
-            i: d
-            for i, d in records.items()
-            if active(d)
-            and all(active(records.get(src, {})) for src in d.get("source_ids", []))
+        summaries = {
+            row.conversation_id: {"content": row.summary, "revision": row.version}
+            for row in c.execute(text("""
+                SELECT s.conversation_id, s.summary, s.version
+                FROM nlp_conversation_context_summaries s
+                JOIN nlp_conversations v ON v.id=s.conversation_id
+                WHERE v.owner_user_id=:u AND v.workspace_id=:w AND v.status='active'
+                  AND v.id<>:current AND CHAR_LENGTH(TRIM(s.summary))>0
+            """), dict(u=scope.user_id, w=scope.workspace_id, current=scope.session_id))
         }
         return {
             "profile": facts,
             "preferences": preferences,
             "recent_mastery": {r.concept: r.status for r in mastery[:8]},
-        }, records
+        }, summaries
 
 
 async def build(scope, turn, question, mode, history=None):
@@ -101,48 +91,29 @@ async def build(scope, turn, question, mode, history=None):
     ):
         return None
     try:
-        payload, records = await asyncio.wait_for(
+        payload, summaries = await asyncio.wait_for(
             asyncio.to_thread(load, scope, mode), 1.5
         )
-        selected = []
-        if records:
+        selected = None
+        if summaries:
             try:
-                recent = (
-                    [
-                        strip_attachment_block(t.user_text)[:200]
-                        for t in history.recent_history[-2:]
-                        if t.route == "study"
-                    ]
-                    if history
-                    else []
+                candidate = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        summary_retrieval.best, scope, strip_attachment_block(question),
+                        summaries, policy.summary_similarity_threshold,
+                    ),
+                    2.5,
                 )
-                query = await query_for(strip_attachment_block(question), recent)
-                if query:
-                    matches = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            retrieval.similar,
-                            scope,
-                            query,
-                            records,
-                            policy.similarity_threshold,
-                            policy.retrieval_candidates,
-                        ),
-                        2.5,
-                    )
-                    selected = retrieval.ranked(records, matches, policy.top_k)
-                    # Recheck status and version after the model and vector I/O.
+                if candidate is not None:
+                    # Confirm the latest version and authorization before injecting.
                     payload, latest = await asyncio.wait_for(
-                        asyncio.to_thread(load, scope, mode), 1.5
+                        asyncio.to_thread(load, scope, mode), 0.8
                     )
-                    selected = [
-                        i
-                        for i in selected
-                        if latest.get(i, {}).get("revision") == records[i]["revision"]
-                    ]
+                    if latest.get(candidate) == summaries[candidate]:
+                        selected = latest[candidate]["content"]
             except Exception as exc:
-                selected = []
-                logger.info("Memory recall skipped (%s)", type(exc).__name__)
-        payload["learning_memories"] = [records[i]["content"] for i in selected]
+                logger.info("Session summary recall skipped (%s)", type(exc).__name__)
+        payload["related_session_summary"] = selected
         content = global_prompt_runtime.render(
             "personalization.inject", context=json.dumps(payload, ensure_ascii=False)
         )
@@ -154,24 +125,7 @@ async def build(scope, turn, question, mode, history=None):
                 "internal_context": True,
             },
         )
-        return Reference(
-            scope, turn, message, {i: records[i]["revision"] for i in selected}
-        )
+        return Reference(scope, turn, message)
     except Exception as exc:
         logger.warning("Teaching reference unavailable (%s)", type(exc).__name__)
         return None
-
-
-async def count(ref):
-    if ref.counted or not ref.versions:
-        return
-
-    def increment():
-        with engine().begin() as c:
-            learning.mark_used(c, ref.scope, ref.turn, ref.versions)
-
-    try:
-        await asyncio.wait_for(asyncio.to_thread(increment), 0.5)
-        ref.counted = True
-    except Exception as exc:
-        logger.info("Memory usage update skipped (%s)", type(exc).__name__)

@@ -24,7 +24,6 @@ from server.runtime.models.selection import current_thinking_enabled
 from server.runtime.agents.llm_factory import get_planner_llm
 from server.modules.learning.guided_reply import current_question, guidance_instruction, guided_fallback, needs_guided_revision
 from server.runtime.agents.state import AgentState
-from server.modules.memory import global_memory_runtime
 from server.modules.retrieval.citations import clear_old_evidence, resolve_citations
 from server.modules.mind_maps.messages import attach_mind_maps
 from server.runtime.security.output_guard import check_output, protected_prompt_fragments
@@ -144,14 +143,10 @@ async def coordinator_node(state: AgentState, config: RunnableConfig) -> dict:
             stop_reason=state.get("runtime_stop_reason"),
         )
     from server.modules.personalization import injection
-    from server.modules.personalization.schemas import policy
     reference = injection.current(session, turn_id)
     memory_message = None
     if reference is not None:
         memory_message = reference.message
-    elif not policy.enabled or session.user_id == "local":
-        memory_message = (global_memory_runtime.context_message(session, include_session_archives=False)
-                          if shared_history is not None else global_memory_runtime.context_message(session))
     messages = [system_message]
     if configurable.get("acknowledge_emotion"):
         messages.append(SystemMessage(content=(
@@ -262,8 +257,6 @@ async def coordinator_node(state: AgentState, config: RunnableConfig) -> dict:
         if message not in messages:
             state_modifiers.append(message)
     messages = transform.messages
-    if reference and reference.message in messages:
-        await injection.count(reference)
     if guided_mode:
         messages = [*messages, SystemMessage(content=guidance_instruction(question))]
     stop_reason = runtime.limit_reached(runtime_budget)

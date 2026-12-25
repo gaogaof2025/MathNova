@@ -4,7 +4,6 @@ import uuid
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import create_engine, select, update, func, text, exists
-from sqlalchemy.dialects.mysql import insert
 
 from server.infrastructure.config.settings import settings
 from server.infrastructure.database.mysql.models import (
@@ -70,20 +69,8 @@ def relay_completed_turns(limit: int = 32) -> None:
         )
 
 
-def enqueue(conn, scope, kind, target, version):
-    stmt = insert(jobs).values(
-        user_id=scope.user_id,
-        workspace_id=scope.workspace_id,
-        kind=kind,
-        target=target,
-        job_key=f"{kind}:{target}:{version}",
-    )
-    conn.execute(stmt.on_duplicate_key_update(job_key=stmt.inserted.job_key))
-
-
 def claim():
-    # Serialize turns per student. Prefer indexing newly saved records so
-    # semantic merging sees them even if several turns were already queued.
+    # Serialize structured updates per student.
     prior = jobs.alias("prior")
     blocked = exists(
         select(prior.c.id).where(
@@ -101,7 +88,7 @@ def claim():
                 Job.due_at <= func.utc_timestamp(6),
                 (~Job.kind.in_(("turn", "legacy")) | ~blocked),
             )
-            .order_by((Job.kind != "index"), Job.due_at, Job.id)
+            .order_by(Job.due_at, Job.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         ).first()

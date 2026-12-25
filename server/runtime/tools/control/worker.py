@@ -8,7 +8,7 @@ Worker 生命周期管理工具模块。
 - 提供 `send_message` 工具：向仍在运行的 Worker 追加指令；已结束的 Worker 不会被重新启动。
 - 提供 `_execute_worker_loop` 内部执行循环：负责 Worker 的 ReAct 循环
   （模型思考 → 工具调用 → 结果回写），包含超时控制、遥测统计、插队消息处理。
-- 提供 `_background_task_wrapper` 壳函数：包裹执行循环并在结束时将结果通知
+- 提供 `_background_task_wrapper` 壳   函数：包裹执行循环并在结束时将结果通知
   投递到全局消息队列，唤醒 Coordinator。
 
 Classes:
@@ -769,10 +769,14 @@ async def _run_background_task(
             async with (
                 async_trace_span('worker.attempt', worker_id=worker_id, attempt=attempt, model=model_name) as attempt_trace,
             ):
-                result = await _execute_worker_loop(
-                    worker_id, session_id, initial_messages, toolset, model_name,
-                    budget=task.budget, attempt=attempt, context=context,
-                )
+                from server.runtime.agents.workers.graph import run_worker_graph
+
+                async def run_profile():
+                    return await _execute_worker_loop(
+                        worker_id, session_id, initial_messages, toolset, model_name,
+                        budget=task.budget, attempt=attempt, context=context,
+                    )
+                result = await run_worker_graph(task.task_type, run_profile)
                 if attempt_trace:
                     _trace_worker_result(attempt_trace, result)
                 return result

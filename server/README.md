@@ -9,7 +9,7 @@
 | 提交注册、登录和退出 | [认证路由](interfaces/http/routes/auth.py) → [认证服务](modules/auth/service.py) |
 | 查看学生 ID 的格式和唯一性 | [格式约束](modules/users/schemas.py) → [数据库检查](modules/users/repository.py) → [唯一索引](infrastructure/database/mysql/models.py) |
 | 设置用户角色和访问权限 | [权限目录](modules/permissions/catalog.py) · [授权服务](modules/permissions/service.py) |
-| 个性化教学、学生画像与跨会话召回 | [后台调度](modules/personalization/service.py) · [对话注入](modules/personalization/injection.py) · [向量检索](modules/memory/retrieval.py) |
+| 个性化教学、学生画像与跨会话召回 | [后台调度](modules/personalization/service.py) · [对话注入](modules/personalization/injection.py) · [向量检索](modules/personalization/summary_retrieval.py) |
 | 调整模型和提示词版本 | [配置](../configs/agent_config.yaml) · [模板目录](runtime/prompts/templates/) |
 | 修改教学风格和引导规则 | [教学策略](runtime/prompts/templates/learning/policy.v1.2.md) · [模式](runtime/prompts/templates/learning/modes/) |
 | 增加数学工具 | [数学计算](runtime/tools/math/school.py) · [工具注册](runtime/tools/registry/builtins.py) |
@@ -258,7 +258,8 @@
 | [modules/personalization/evidence.py](modules/personalization/evidence.py) | 原话校验、临时要求过滤及隐式证据窗口 |
 | [modules/personalization/changes.py](modules/personalization/changes.py) | 档案变更、证据与遗忘处理 |
 | [modules/personalization/jobs.py](modules/personalization/jobs.py) | 后台转交已完成轮次、任务去重、租约与重试 |
-| [modules/personalization/service.py](modules/personalization/service.py) | 协调提取、历史迁移、记忆反思及索引同步 |
+| [modules/personalization/service.py](modules/personalization/service.py) | 协调画像和偏好提取及历史迁移 |
+| [modules/personalization/summary_retrieval.py](modules/personalization/summary_retrieval.py) | 最新会话摘要相似度检索 |
 | [modules/personalization/injection.py](modules/personalization/injection.py) | 按当前会话组装教学背景与召回记录 |
 | [modules/student_profile/schemas.py](modules/student_profile/schemas.py) | 学段、年级、教材和学习背景约束 |
 | [modules/student_profile/service.py](modules/student_profile/service.py) | 校验本人陈述及年级标准化 |
@@ -266,31 +267,18 @@
 | [modules/preferences/schemas.py](modules/preferences/schemas.py) | 八项教学偏好及默认值 |
 | [modules/preferences/service.py](modules/preferences/service.py) | 按教学模式和题目难度选择偏好 |
 | [modules/preferences/repository.py](modules/preferences/repository.py) | 独立更新教学偏好及工作区字段 |
-| [modules/memory/learning.py](modules/memory/learning.py) | 学习记忆读写、合并与召回计数 |
-| [modules/memory/forgetting.py](modules/memory/forgetting.py) | 过期判断及容量淘汰 |
-| [modules/memory/recall_gate.py](modules/memory/recall_gate.py) | 判断召回需求及解析追问指代 |
-| [modules/memory/reflection.py](modules/memory/reflection.py) | 筛选归纳材料、验证洞察来源 |
-| [modules/memory/retrieval.py](modules/memory/retrieval.py) | 同步向量、限定检索范围及多维评分 |
 | [runtime/prompts/templates/personalization/extract.md](runtime/prompts/templates/personalization/extract.md) | 提取候选 |
-| [runtime/prompts/templates/personalization/recall_gate.md](runtime/prompts/templates/personalization/recall_gate.md) | 判断历史信息需求 |
-| [runtime/prompts/templates/personalization/merge.md](runtime/prompts/templates/personalization/merge.md) | 比较新旧记忆 |
-| [runtime/prompts/templates/personalization/reflect.md](runtime/prompts/templates/personalization/reflect.md) | 生成有来源的洞察 |
 | [runtime/prompts/templates/personalization/inject.md](runtime/prompts/templates/personalization/inject.md) | 将内部资料转为教学策略 |
 | [0007_student_memory.py](infrastructure/database/postgres/migrations/versions/0007_student_memory.py) | 建立学习记忆向量表 |
 
-### 长期记忆 · modules/memory
+### 上下文压缩归档 · modules/memory
 
 | 文件 | 职责 |
 | --- | --- |
-| [curator.py](modules/memory/curator.py) | 整理归档提取稳定记忆 |
-| [extractor.py](modules/memory/extractor.py) | 兼容手动整理历史归档的调用 |
-| [injection.py](modules/memory/injection.py) | 选择需要注入当前会话的内容 |
-| [manager.py](modules/memory/manager.py) | 管理本地记忆文件 |
-| [mysql_manager.py](modules/memory/mysql_manager.py) | 读写 MySQL 记忆 |
-| [prompt.py](modules/memory/prompt.py) | 构建记忆相关提示词 |
-| [runtime.py](modules/memory/runtime.py) | 装配记忆运行环境 |
-| [service.py](modules/memory/service.py) | 协调记忆存取与归档 |
-| [types.py](modules/memory/types.py) | 定义记忆配置和数据结构 |
+| [manager.py](modules/memory/manager.py) | 管理本地压缩归档 |
+| [mysql_manager.py](modules/memory/mysql_manager.py) | 读写 MySQL 压缩归档 |
+| [runtime.py](modules/memory/runtime.py) | 装配压缩归档存储 |
+| [types.py](modules/memory/types.py) | 定义压缩归档配置和数据结构 |
 
 ### 思维导图 · modules/mind_maps
 
@@ -400,7 +388,8 @@
 | 文件 | 职责 |
 | --- | --- |
 | [execution.py](runtime/agents/execution.py) | 管理轮次预算、执行限制和终止条件 |
-| [graph.py](runtime/agents/graph.py) | 组装 LangGraph 工作流和工具节点 |
+| [graph.py](runtime/agents/graph.py) | 组装持久化教学图和 Worker 等待子图 |
+| [turn_graph.py](runtime/agents/turn_graph.py) | 轮次意图分类、教学、闲聊与情感安全分流 |
 | [llm_factory.py](runtime/agents/llm_factory.py) | 创建主智能体、子智能体和辅助模型 |
 | [state.py](runtime/agents/state.py) | 定义图状态 |
 
@@ -416,6 +405,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | [events.py](runtime/agents/workers/events.py) | 发布任务事件 |
+| [graph.py](runtime/agents/workers/graph.py) | 按专业类型执行异步 Worker 子图 |
 | [lifecycle.py](runtime/agents/workers/lifecycle.py) | 管理状态转换、重试和资源预算 |
 | [messaging.py](runtime/agents/workers/messaging.py) | 定义追加消息的输入和输出 |
 | [protocol.py](runtime/agents/workers/protocol.py) | 定义工作命令及等待策略 |
@@ -575,7 +565,7 @@
 
 ## 模板、课程数据和历史记录
 
-- [提示词模板](runtime/prompts/templates/)中，coordinator 和 worker 文件按版本定义角色。learning 目录按讲解、引导两种模式及难度和主题组织。emotion、memory、session、compression 分别处理情绪支持、长期记忆、会话摘要和上下文压缩，retry、runtime、tool 定义异常恢复及工具约束。
+- [提示词模板](runtime/prompts/templates/)中，coordinator 和 worker 文件按版本定义角色。learning 目录按讲解、引导两种模式及难度和主题组织。emotion、session、compression 分别处理情绪支持、会话摘要和上下文压缩，retry、runtime、tool 定义异常恢复及工具约束。
 - [图谱引擎](modules/knowledge_graph/engine/)中的 course_sections.json 记录课标章节，curriculum 保存分学段课程数据，coverage.md 和 high_school_checklist.md 用于核对覆盖范围。
 - [MySQL 迁移](../migrations/versions/)按修订号维护主库历史。[教材迁移](infrastructure/database/postgres/migrations/versions/)按顺序建立文档、分块、向量、全文检索及导图表。
 - [脚本测试](../scripts/)覆盖压缩、会话和注册等行为。图谱测试与引擎同目录。根目录的本地 tests 覆盖 API、权限、运行时、存储及前端集成测试支持。

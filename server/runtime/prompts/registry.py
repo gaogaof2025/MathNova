@@ -25,11 +25,8 @@ DEFAULT_SPECS: tuple[PromptSpec, ...] = (
     PromptSpec("retry.empty_response", "1.0", "retry/empty_response.md"),
     PromptSpec("retry.continue_after_truncation", "1.0", "retry/continue_after_truncation.md"),
     *(PromptSpec("personalization."+name, "1.0", f"personalization/{name}.md")
-      for name in ("extract", "recall_gate", "merge", "reflect")),
+      for name in ("extract",)),
     PromptSpec("personalization.inject","1.0","personalization/inject.md",frozenset({"context"})),
-    PromptSpec("memory.inject", "1.0", "memory/inject.md", frozenset({"memory"})),
-    PromptSpec("memory.curator", "1.0", "memory/curator.md"),
-    PromptSpec("memory.curate_request", "1.0", "memory/curate_request.md", frozenset({"memory", "archives"})),
     PromptSpec("compression.auto_summary", "1.0", "compression/auto_summary.md", frozenset({"conversation"})),
     PromptSpec("compression.incremental_summary", "1.0", "compression/incremental_summary.md", frozenset({"previous_summary", "new_dialogue"})),
     PromptSpec("compression.collapse_summary", "1.0", "compression/collapse_summary.md", frozenset({"conversation"})),

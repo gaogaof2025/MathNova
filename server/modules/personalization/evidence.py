@@ -62,7 +62,7 @@ def verified(items, student):
             item = Candidate.model_validate_json(json.dumps(raw))
             q = item.evidence
             if q not in student or PRIVATE.search(
-                q + " " + item.content + " " + str(item.value)
+                q + " " + str(item.value)
             ):
                 continue
             clause = re.split(r"[。！？；\n]", student[: student.index(q)])[-1] + q
@@ -85,7 +85,7 @@ def verified(items, student):
                     continue
                 if item.category == "all":
                     continue
-            elif item.category in ("all", "memory") or re.search(
+            elif item.category == "all" or re.search(
                 r"(请|帮我|让你|把.*)(忘记|忘掉|删除|清除)|^(忘掉|清除|删除|请忘记)", q
             ):
                 continue
@@ -122,13 +122,9 @@ def verified(items, student):
                         item.source = "implicit"
                         if item.confidence < policy.confidence:
                             continue
-            elif item.category != "all" and len(item.content) < 2:
-                continue
             key = (
                 item.category,
-                item.key
-                if item.category in ("profile", "preference")
-                else item.content,
+                item.key,
             )
             result[key] = item
         except (ValueError, TypeError):

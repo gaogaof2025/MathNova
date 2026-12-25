@@ -178,17 +178,9 @@ class CoordinatorRuntime:
         *,
         background: bool,
     ) -> None:
-        while plan := global_task_manager.build_wait_plan(session_id, parent_turn_id):
-            events, timed_out = await self._collect_barrier_events(plan)
-            if timed_out:
-                completed = {event.worker_id for event in events}
-                global_task_manager.cancel_workers(
-                    plan.worker_ids.difference(completed),
-                    reason=f"barrier_timeout:{parent_turn_id}",
-                )
-            global_task_manager.mark_wait_consumed(plan.worker_ids)
+        while message := await self.collect_worker_results(session_id, parent_turn_id):
             await self._invoke_coordinator(
-                [self._worker_results_message(events, plan=plan, timed_out=timed_out)],
+                [message],
                 self._session(session_id).context or SessionContext(session_id=session_id),
                 background,
                 parent_turn_id,
@@ -196,6 +188,19 @@ class CoordinatorRuntime:
                 self._session(session_id).learning_progress,
                 self._session(session_id).teaching_materials,
             )
+
+    async def collect_worker_results(self, session_id: str, parent_turn_id: str):
+        plan = global_task_manager.build_wait_plan(session_id, parent_turn_id)
+        if plan is None:
+            return None
+        events, timed_out = await self._collect_barrier_events(plan)
+        if timed_out:
+            completed = {event.worker_id for event in events}
+            global_task_manager.cancel_workers(
+                plan.worker_ids.difference(completed), reason=f"barrier_timeout:{parent_turn_id}",
+            )
+        global_task_manager.mark_wait_consumed(plan.worker_ids)
+        return self._worker_results_message(events, plan=plan, timed_out=timed_out)
 
     async def _collect_barrier_events(
         self, plan: WorkerWaitPlan
